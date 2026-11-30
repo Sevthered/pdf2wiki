@@ -19,6 +19,8 @@ import subprocess
 import sys
 from typing import Any
 
+from .slug import check_slug
+
 # Seconds for each optional sidecar pull (blocks.json, book.json). A few MB at most.
 SIDECAR_TIMEOUT = 120
 
@@ -58,7 +60,8 @@ class LocalExecutor:
         self, pdf_path: str, slug: str, out_root: str, timeout: int, cfg: Any = None
     ) -> tuple[bool, str]:
         """Run the converter locally. Returns (ok, log_text). `cfg` carries CLI overrides (e.g.
-        --hybrid-server-url); when None, convert_book loads the default config."""
+        --hybrid-server-url); when None, convert_book loads the default config.
+        Raises InvalidSlugError, before any work, for a slug that is not one safe folder name."""
         from .convert import convert_book  # lazy: keep GPU-path imports out of CLI startup
 
         return convert_book(pdf_path, slug, out_root, timeout=timeout, cfg=cfg)
@@ -66,10 +69,12 @@ class LocalExecutor:
     def fetch(self, slug: str, out_root: str, dest_dir: str, timeout: int | None = None) -> bool:
         """Local mode: artifacts are already on disk — just report where. `timeout` is accepted for
         interface parity with SSHExecutor and ignored (no transfer happens)."""
+        check_slug(slug, "slug")
         src = os.path.join(os.path.expanduser(out_root), slug)
         return os.path.exists(os.path.join(src, f"{slug}.md"))
 
     def artifacts_dir(self, slug: str, out_root: str) -> str:
+        check_slug(slug, "slug")
         return os.path.join(os.path.expanduser(out_root), slug)
 
 
@@ -140,7 +145,8 @@ class SSHExecutor:
         self, pdf_filename: str, slug: str, out_root: str, timeout: int | None = None
     ) -> tuple[bool, str]:
         """Run pdf2wiki's converter on the remote host. pdf_filename is relative to books_dir.
-        Returns (ok, remote_log_text)."""
+        Returns (ok, remote_log_text). Raises InvalidSlugError, before any work, for a slug that is not one safe folder name."""
+        check_slug(slug, "slug")  # quoting stops injection, not '../' in the remote path
         t = int(timeout or self.convert_timeout)
         remote_pdf = f"{self.books_dir}/{pdf_filename}"
         out_root = _remote_path(out_root)
@@ -172,6 +178,7 @@ class SSHExecutor:
         """Pull <out_root>/<slug>/{<slug>.md, images/} from the remote host. Every scp is timeout-
         bounded (Timeouts-Pattern: a stalled transfer must not hang the batch) and its exit code is
         checked — a partial pull fails loudly. Remote paths are shlex-quoted for the remote shell."""
+        check_slug(slug, "slug")  # the remote and the local path both hold it
         t = int(timeout or self.fetch_timeout)
         os.makedirs(dest_dir, exist_ok=True)
         out_root = _remote_path(out_root)

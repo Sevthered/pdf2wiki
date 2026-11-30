@@ -94,15 +94,23 @@ def test_convert_cloud_happy_path(tmp_path, monkeypatch):
     class FakeZipResp:
         status_code = 200
         content = _fake_zip()
+        headers: ClassVar[dict] = {}
 
         def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size=1):
+            yield self.content
+
+        def close(self):
             pass
 
     class FakeRequests:
         RequestException = Exception
 
         @staticmethod
-        def get(url, timeout=0):
+        def get(url, timeout=0, stream=False):
+            assert stream, "the result zip must be streamed, so that its size can be capped"
             return FakeZipResp()
 
     monkeypatch.setattr(cloud, "_api", fake_api)

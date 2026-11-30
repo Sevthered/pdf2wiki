@@ -21,6 +21,7 @@ from typing import Any, TextIO, cast
 from . import __version__
 from .config import LINK_STYLES, Config, ConfigError, load_config
 from .executor import InvalidHostError
+from .slug import InvalidSlugError, check_slug
 
 
 class _StdoutSurvivesItsReader:
@@ -87,6 +88,7 @@ class _StdoutSurvivesItsReader:
 def _cmd_convert(a: argparse.Namespace, cfg: Any) -> int:
     from .executor import LocalExecutor, SSHExecutor
 
+    check_slug(a.name, "--name")  # every mode below joins it to a path, local or remote
     if a.mineru_cloud:
         # Fully-managed cloud path (no GPU, no local MinerU): uploads the PDF to mineru.net. Mutually
         # exclusive with the local/remote/offload modes. See improvement-pdf2wiki-mineru-cloud-adapter.
@@ -267,9 +269,19 @@ def _cmd_qa_review(a: argparse.Namespace, cfg: Any) -> int:
 def _cmd_qa_flagged(a: argparse.Namespace, cfg: Any) -> int:
     from .qa.flagged import flagged_report
 
-    reports = sorted(
-        (flagged_report(p) for p in a.blocks), key=lambda r: r["flagged"], reverse=True
-    )
+    unsorted: list[dict[str, Any]] = []
+    failed = 0
+    for p in a.blocks:
+        try:
+            unsorted.append(flagged_report(p))
+        except (OSError, ValueError) as err:
+            # flagged_report raises ValueError for bad data (invalid JSON, a wrong shape, a field of
+            # the wrong type), so a bug in pdf2wiki itself still shows its traceback
+            print(f"error: {p}: {type(err).__name__}: {err}", file=sys.stderr)
+            failed += 1
+    if not unsorted:
+        return 2
+    reports = sorted(unsorted, key=lambda r: r["flagged"], reverse=True)
     print(f"{'flagged':>7} {'diverged':>8} {'indent':>6} {'code':>5}  book")
     for r in reports:
         print(
@@ -279,7 +291,7 @@ def _cmd_qa_flagged(a: argparse.Namespace, cfg: Any) -> int:
         print()
         for e in reports[0]["blocks"]:
             print(f"  p{e['page']:<4} [{e['lang'] or '?'}] {e['flag']}: {e['snippet']}")
-    return 0
+    return 2 if failed else 0
 
 
 def _cmd_scan(a: argparse.Namespace, cfg: Any) -> int:
@@ -621,6 +633,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             exit_code: int = a.fn(a, cfg)  # each _cmd_* returns an int exit code
         except InvalidHostError as e:  # a bad [remote].host / --remote: stop before any ssh runs
+            print(f"error: {e}", file=sys.stderr)
+            exit_code = 2
+        except InvalidSlugError as e:  # a slug or domain that would leave its output root
             print(f"error: {e}", file=sys.stderr)
             exit_code = 2
     finally:

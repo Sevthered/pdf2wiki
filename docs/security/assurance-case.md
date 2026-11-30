@@ -10,8 +10,8 @@ It exists to satisfy the OpenSSF Best Practices *Silver* criteria `assurance_cas
 single place to check *how* the security-relevant code behaves. The vulnerability-reporting process
 lives in [`SECURITY.md`](../../SECURITY.md); this document is the design-level companion to it.
 
-Line references point at `main` and may drift by a few lines as the code evolves — the function names
-(`_require_https`, `_safe_extract`, `_ssh_opts`, `_apply_section`) are the stable anchors.
+The document cites code by module and function name, not by line number, because line numbers
+change with each edit.
 
 ## Scope and assets
 
@@ -59,30 +59,37 @@ captured, never suppressed, so a failing pass names its page range and log path.
 a swallowed traceback hiding a failure.
 
 *Mitigations:* every subprocess is invoked in **list form with no `shell=True`**, so arguments are
-passed as an `argv` vector and are never re-parsed by a shell (`executor.py:93` `_run`;
-`merge.py:223` `Popen`). The local MinerU pass runs with `start_new_session=True` so a timeout can
+passed as an `argv` vector and are never re-parsed by a shell (`executor.py` `SSHExecutor._run`;
+`merge.py` `run_mineru`). The local MinerU pass runs with `start_new_session=True` so a timeout can
 `SIGKILL` the **whole process group** rather than orphan a VRAM-pinning worker (`merge.py`). Timeouts
 bound every pass; a `TimeoutExpired` becomes a typed failure, not a hang.
 
 ### B3 — mineru.net cloud egress
 
 *Threats:* the API token or PDF travelling over an unencrypted connection; a token leaking into logs;
-a **zip-slip** result archive overwriting arbitrary files; a surprise upload of confidential material;
+a **zip-slip** result archive overwriting arbitrary files; a result too large for the memory or the
+disk; a surprise upload of confidential material;
 following an attacker-supplied non-HTTPS URL (SSRF-adjacent).
 
 *Mitigations:*
 
 - **HTTPS is enforced** on every outbound URL before any token or PDF is sent — the API base, the
   presigned upload URL, and the result-download URL each pass through `_require_https`
-  (`cloud.py:64`), which refuses any scheme other than `https` (`cloud.py:70`). Call sites:
-  `cloud.py:183` (upload), `:229` (API base), `:308` (download).
+  (`cloud.py`), which refuses any scheme other than `https`. Call sites: `_put_file` (upload), `_api`
+  (API base) and `_run_cloud_pass` (download).
 - **The token is never logged or written to disk.** It is resolved from config → `MINERU_API_TOKEN`
-  env → an operator-managed token file, env preferred (`_resolve_token`, `cloud.py:130`), sent only in
+  env → an operator-managed token file, env preferred (`cloud.py` `_resolve_token`), sent only in
   an `Authorization: Bearer` header over TLS, and any URL is passed through `_redact_url`
-  (`cloud.py:54`) — which strips the query string — before it is logged.
-- **Zip-slip is blocked.** The result ZIP is extracted by `_safe_extract` (`cloud.py:79`), which
+  (`cloud.py`) — which strips the query string — before it is logged.
+- **Zip-slip is blocked.** The result ZIP is extracted by `_safe_extract` (`cloud.py`), which
   resolves each member's real path and rejects any member that does not stay within the destination
-  directory (`cloud.py:87`) *before* calling `extractall`.
+  directory *before* calling `extractall`.
+- **The result has size limits.** The download is streamed and refused past `MAX_DOWNLOAD_BYTES`
+  (2 GiB), and a declared `Content-Length` above it is refused before the body is read
+  (`cloud.py` `_read_capped`). `_safe_extract` refuses an archive with more than `MAX_MEMBERS`
+  (100,000) members or more than `MAX_UNZIPPED_BYTES` (8 GiB) of declared uncompressed data. It
+  checks both before it writes a file. The declared size is a safe bound, because `zipfile` never
+  reads more than it for a member.
 - **Egress is opt-in and loud.** Cloud mode requires the explicit `--mineru-cloud` (or
   `--cloud-model merge`) flag and logs the upload prominently; the token file is git-ignored. See the
   [cloud how-to](../how-to/convert-in-the-cloud.md) and the data-egress note in `SECURITY.md`.
@@ -93,8 +100,8 @@ following an attacker-supplied non-HTTPS URL (SSRF-adjacent).
 auth/host-key prompt hanging a batch; a silently truncated file pull.
 
 *Mitigations:* every path interpolated into a remote command is `shlex.quote`-d
-(`executor.py:123-125` convert, `:148-156` fetch). SSH runs with `BatchMode=yes` (no interactive
-prompt) and bounded connect/keepalive timeouts (`_ssh_opts`, `executor.py:74`), so a dead or
+(`executor.py` `SSHExecutor.convert` and `SSHExecutor.fetch`). SSH runs with `BatchMode=yes` (no interactive
+prompt) and bounded connect/keepalive timeouts (`executor.py` `SSHExecutor._ssh_opts`), so a dead or
 prompting host fails fast instead of hanging mid-batch. Every `scp` is timeout-checked, so a partial
 pull fails loudly rather than producing a truncated file. See
 [set up a remote GPU](../how-to/set-up-remote-gpu.md).
@@ -105,14 +112,16 @@ pdf2wiki follows an **allowlist / fail-closed** stance at each point where exter
 
 | Input | Validation | Where |
 |-------|-----------|-------|
-| Outbound URLs (API base, upload, download) | scheme allowlist — **`https` only**, else refuse | `cloud.py:64` `_require_https` |
-| mineru.net result ZIP members | realpath must stay within the destination dir, else refuse to extract | `cloud.py:79` `_safe_extract` |
-| Subprocess arguments (MinerU, ssh, scp) | passed as an `argv` list, never a shell string (`shell=True` is never used) | `executor.py:93`, `merge.py:223` |
-| Remote shell paths | `shlex.quote` on every interpolated path | `executor.py:123-156` |
-| Config file keys | only fields declared on the dataclass are applied; unknown keys are ignored, not `eval`-d | `config.py:118` `_apply_section` |
-| MinerU binary path | resolved on `PATH` or from an explicit config value, `FileNotFoundError` if absent | `config.py:36` `resolve_binary` |
+| Outbound URLs (API base, upload, download) | scheme allowlist — **`https` only**, else refuse | `cloud.py` `_require_https` |
+| mineru.net result ZIP members | realpath must stay within the destination dir, else refuse to extract | `cloud.py` `_safe_extract` |
+| mineru.net result size | download ≤ 2 GiB, ≤ 100,000 members, ≤ 8 GiB uncompressed, else refuse before writing | `cloud.py` `_read_capped`, `_safe_extract` |
+| Book slug, `qa sample` run name, batch `slug` and `domain` | one path segment: `[A-Za-z0-9][A-Za-z0-9._-]*`, no `..`, else exit 2 before writing; a batch `slug` is also unique | `slug.py` `check_slug`; called by `convert_book`, `convert_book_cloud*`, `LocalExecutor.fetch`, `LocalExecutor.artifacts_dir`, `SSHExecutor.convert`, `SSHExecutor.fetch`, `sample_pages`, `load_books` |
+| Subprocess arguments (MinerU, ssh, scp) | passed as an `argv` list, never a shell string (`shell=True` is never used) | `executor.py` `SSHExecutor._run`, `merge.py` `run_mineru` |
+| Remote shell paths | `shlex.quote` on every interpolated path | `executor.py` `SSHExecutor.convert`, `SSHExecutor.fetch` |
+| Config file keys | only fields declared on the dataclass are applied; unknown keys are ignored, not `eval`-d | `config.py` `_apply_section` |
+| MinerU binary path | resolved on `PATH` or from an explicit config value, `FileNotFoundError` if absent | `config.py` `MineruConfig.resolve_binary` |
 | Page range | typed integers in the MinerU config section (0-based `-s`/`-e`) | `config.py` |
-| API token | required non-empty; sourced env-first, never echoed | `cloud.py:130` `_resolve_token` |
+| API token | required non-empty; sourced env-first, never echoed | `cloud.py` `_resolve_token` |
 
 ## Secure-design practices (`implement_secure_design`)
 

@@ -26,6 +26,12 @@ def test_scan_one_page_error_is_captured(monkeypatch):
         def __getitem__(self, i):
             raise ValueError("bad page stream")  # was raised OUTSIDE the try before the fix
 
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
     monkeypatch.setattr(pymupdf, "open", lambda p: BadDoc())
     r = scan.scan_one("book.pdf")
     assert r["file"] == "book.pdf"
@@ -107,6 +113,12 @@ class _GoodDoc:
 
     def __getitem__(self, i):
         return self._pages[i]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
 
 
 def test_scan_one_success_record(monkeypatch):

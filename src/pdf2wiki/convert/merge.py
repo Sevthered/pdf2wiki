@@ -32,6 +32,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from .. import bookmeta
+from ..slug import check_slug
 from . import mineru_cli
 from .block import Block
 
@@ -109,17 +110,17 @@ def detect_watermarks(base: list[dict[str, Any]], npages: int) -> set[str]:
 def prescan(pdf: str, start: int, end: int) -> list[int]:
     import pymupdf
 
-    d = pymupdf.open(pdf)
     rich: list[int] = []
-    for i in range(start, end + 1):
-        p = d[i]
-        try:
-            nt = len(p.find_tables().tables)
-        except Exception:
-            nt = 0
-        fig = len(p.get_images()) > 0 or len(p.get_drawings()) > 20
-        if nt > 0 or fig:
-            rich.append(i)
+    with pymupdf.open(pdf) as d:
+        for i in range(start, end + 1):
+            p = d[i]
+            try:
+                nt = len(p.find_tables().tables)
+            except Exception:
+                nt = 0
+            fig = len(p.get_images()) > 0 or len(p.get_drawings()) > 20
+            if nt > 0 or fig:
+                rich.append(i)
     return rich
 
 
@@ -155,14 +156,14 @@ def coverage_gaps(pdf: str, start: int, end: int, base: list[dict[str, Any]]) ->
     i.e. silently dropped by the scrape. Genuinely blank pages (no text) are not gaps."""
     import pymupdf
 
-    d = pymupdf.open(pdf)
     covered = {b.get("abs_page") for b in base}
     gaps: list[int] = []
-    for p in range(start, end + 1):
-        if p in covered:
-            continue
-        if len(d[p].get_text().strip()) > 50:  # had text, produced nothing -> dropped
-            gaps.append(p)
+    with pymupdf.open(pdf) as d:
+        for p in range(start, end + 1):
+            if p in covered:
+                continue
+            if len(d[p].get_text().strip()) > 50:  # had text, produced nothing -> dropped
+                gaps.append(p)
     return gaps
 
 
@@ -855,11 +856,14 @@ def convert_book(
     cfg: Any = None,
 ) -> tuple[bool, str]:
     """Convert one book. Returns (ok, log_text). Resumable: completed MinerU passes are cached
-    under the output dir (`.done` sentinels) and skipped on re-run."""
+    under the output dir (`.done` sentinels) and skipped on re-run.
+
+    Raises InvalidSlugError, before any work, for a slug that is not one safe folder name."""
     import pymupdf
 
     from ..config import load_config
 
+    check_slug(slug, "slug")  # before any folder is made under out_root
     cfg = cfg or load_config()
 
     lines: list[str] = []
@@ -873,7 +877,9 @@ def convert_book(
         env = _mineru_env()
         clean_cwd = _clean_cwd(cfg.convert.workdir)
         start = start or 0
-        end = end if end is not None else pymupdf.open(pdf_path).page_count - 1
+        if end is None:
+            with pymupdf.open(pdf_path) as doc:
+                end = doc.page_count - 1
         work = os.path.join(os.path.expanduser(out_root), slug)
         os.makedirs(work, exist_ok=True)
         bookmeta.clear_sidecars(work)  # never leave an earlier run's sidecars beside the new md
@@ -958,7 +964,8 @@ def convert_book(
         if wm:
             say(f"watermark(s) auto-detected: {[w[:50] for w in wm]}")
         final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2)
-        toc_l1 = toc_level1(pymupdf.open(pdf_path))
+        with pymupdf.open(pdf_path) as doc:
+            toc_l1 = toc_level1(doc)
         if toc_l1:
             final, toc_stats = normalize_chapters_from_toc(final, toc_l1)
             say(f"chapter normalize from ToC: {toc_stats}")

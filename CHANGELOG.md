@@ -39,6 +39,30 @@ All notable changes to this project are documented here. The format is based on
   - The how-to guides, the tutorial, the reference and the index of the llm-wiki documents now follow
     ASD-STE100. They have 0 violations, as the other documents in that scope.
 
+### Security
+- **A book name cannot leave its output folder (#140).** Before, `qa sample book.pdf ../x` wrote its
+  files next to the QA root, not in it. The same was true for `convert --name` and for the `slug` and
+  `domain` of a `batch` books file. Now each name must be one folder name: ASCII letters, digits, `.`,
+  `_` and `-`, with a letter or a digit first, no `..`, and at most 100 characters. Another name stops
+  the command with exit code 2 before it writes a file. `batch` checks the books file before it makes
+  the stage folder or connects to the remote host. `phase5 --book` and the `qa review` name do not
+  change, because they never become a written path. The new module `pdf2wiki.slug` holds the rule.
+- **The mineru.net result has size limits (#141).** The download is streamed and stops past 2 GiB. The
+  ZIP is refused with more than 100,000 members or more than 8 GiB of uncompressed data. pdf2wiki
+  checks both before it writes a file.
+
+### Fixed
+- **`pdf2wiki qa flags` reports a bad file as an error (#142).** A missing path, a folder, invalid
+  JSON or JSON of the wrong shape gave a Python traceback and exit code 1. Now each gives one
+  `error:` line. The command still reports the other files, and the exit code is 2.
+- **PyMuPDF documents are closed (#143).** Nine places opened a PDF and did not close it. They now
+  use `with`.
+- **`batch` refuses a duplicate slug (#149).** Before, the second book with the same slug was
+  skipped as "already done", with no message. The check ignores case, because `Go` and `go` are one
+  folder on macOS.
+- **The security assurance case cites code by function name (#159).** Its line numbers were out of
+  date.
+
 ## [0.4.3] - 2026-11-13
 
 ### Fixed

@@ -391,7 +391,8 @@ def _signals_raise() -> Any:
         yield
     finally:
         for s, h in old.items():
-            signal.signal(s, h)
+            # None: a handler that was not set from Python; the default is the closest restore
+            signal.signal(s, signal.SIG_DFL if h is None else h)
 
 
 def _kill_group(proc: subprocess.Popen[bytes]) -> None:
@@ -460,13 +461,14 @@ def _swap_in(new: str, outdir: str, tag: str) -> None:
         if os.path.lexists(outdir):
             _remove_path(outdir)
         os.rename(new, outdir)
-        if os.path.exists(f"{new}.log"):  # the new pass's log replaces the old one only now
-            os.replace(f"{new}.log", f"{outdir}.log")
     except OSError as e:
         raise PassFailed(
             f"FAILED pass [{tag}]: the new pass is complete in {new} but cannot replace {outdir}: "
             f"{e}. The next run uses it."
         ) from e
+    if os.path.exists(f"{new}.log"):  # the new pass's log replaces the old one only now
+        with contextlib.suppress(OSError):  # the pass is in place: a log move never fails it
+            os.replace(f"{new}.log", f"{outdir}.log")
 
 
 def _adopt_finished_new(
@@ -474,6 +476,8 @@ def _adopt_finished_new(
 ) -> None:
     """A run killed after its new pass wrote .done, but before the swap, left a complete pass in
     `new`. Use it if its key is this run's key. Anything else in `new` is cleared before a run."""
+    if cache.pdf_sha256 is None:  # the PDF cannot be read: never replace a cached pass blind
+        return
     marker = _read_pass_marker(f"{new}/.done")
     if isinstance(marker, dict) and _content_lists(new) and not _changed(marker, key, cache):
         _swap_in(new, outdir, tag)
@@ -526,9 +530,10 @@ def run_mineru(
     new = f"{outdir}.new"
     _adopt_finished_new(outdir, new, key, cache, tag)
     if _cached(outdir, key, cache, pdf, tag, say):
-        if os.path.lexists(new):  # a failed pass's output: not needed once the cache is used
-            with contextlib.suppress(OSError):
-                _remove_path(new)
+        for leftover in (new, f"{new}.log"):  # a failed pass's output and log: not needed now
+            if os.path.lexists(leftover):
+                with contextlib.suppress(OSError):
+                    _remove_path(leftover)
         return _load_pass(outdir, a)
     if not mineru_bin:
         raise PassFailed(

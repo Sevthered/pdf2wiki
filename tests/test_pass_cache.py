@@ -579,3 +579,45 @@ def test_a_signal_during_convert_book_is_logged_before_it_stops(tmp_path, monkey
     with pytest.raises(merge_mod._Stopped):
         convert_book(pdf, "b", str(tmp_path / "out"), cfg=_book_cfg(tmp_path, "/bin/true"))
     assert "FAILED: stopped by signal 15" in capsys.readouterr().out
+
+
+def test_a_finished_new_pass_is_never_adopted_when_the_pdf_cannot_be_read(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf, name="p")
+    _pass(tmp_path, binary, _pdf(tmp_path / "b.pdf", "other edition"), name="src")
+    os.rename(tmp_path / "src", tmp_path / "p.new")
+    before = (tmp_path / "p" / ".done").read_text()
+    _pass(tmp_path, binary, str(tmp_path / "missing.pdf"), name="p")
+    assert (tmp_path / "p" / ".done").read_text() == before
+
+
+def test_a_handler_not_set_from_python_is_restored_as_the_default(monkeypatch):
+    # signal.signal returns None for a handler set outside Python; restoring None raises TypeError
+    import signal
+
+    calls = []
+
+    def fake_signal(s, h):
+        calls.append(h)
+        return None  # as for a handler that C code set
+
+    monkeypatch.setattr(merge_mod.signal, "getsignal", lambda s: signal.SIG_DFL)
+    monkeypatch.setattr(merge_mod.signal, "signal", fake_signal)
+    with merge_mod._signals_raise():
+        pass
+    restores = calls[len(calls) // 2 :]
+    assert restores and all(h is signal.SIG_DFL for h in restores)
+
+
+def test_a_failed_pass_log_goes_when_the_cache_is_used(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf)
+    (tmp_path / "p.new.log").write_text("an old failure\n")
+    _pass(tmp_path, binary, pdf)
+    assert not (tmp_path / "p.new.log").exists()
+
+
+def test_every_pass_logs_beside_new_while_it_runs_and_keeps_the_log_after(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf)
+    assert (tmp_path / "p.log").exists() and not (tmp_path / "p.new.log").exists()

@@ -117,8 +117,8 @@ All notable changes to this project are documented here. The format is based on
   and a failed pass leaves its output in `<pass>.new`. Ctrl-C, SIGTERM and SIGHUP (the remote
   `timeout`, a lost ssh session) stop the MinerU process group, so no orphan keeps the GPU. A signal
   that is ignored stays ignored, so a conversion started with `nohup` still survives a lost ssh
-  session. A pass that runs again writes its log to `<pass>.new.log`, and the cached pass keeps its
-  own log until the new pass is complete. A
+  session. Each pass runs in `<pass>.new` and logs to `<pass>.new.log`, also the first time, so
+  follow that log while a pass runs. A cached pass keeps its own log until a new pass is complete. A
   missing MinerU fails the book only when a pass must run. The recorded server keeps only its scheme, host and
   port.
 - **The cloud merge runs the coverage gate (#150).** `--cloud-model merge` did not check that each

@@ -185,12 +185,76 @@ def test_an_unreadable_pdf_with_a_changed_pass_keeps_the_cache(tmp_path):
     assert (tmp_path / "hy" / ".done").exists() and _runs(binary) == 1
 
 
-def test_a_pass_moved_aside_by_a_killed_run_is_recovered(tmp_path):
+def test_a_partial_new_pass_from_a_killed_run_never_harms_the_cached_pass(tmp_path):
     binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
     _pass(tmp_path, binary, pdf)
-    os.rename(tmp_path / "p", tmp_path / "p.replaced")  # killed between the move and the new .done
+    (tmp_path / "p.new" / "half").mkdir(parents=True)  # killed while MinerU wrote, no .done
     _pass(tmp_path, binary, pdf)
     assert _runs(binary) == 1 and (tmp_path / "p" / ".done").exists()
+
+
+def test_a_finished_new_pass_from_a_killed_run_is_used(tmp_path):
+    # killed after the new pass wrote .done, before the swap: that pass is used, not run again
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf, "hybrid-engine", ("--effort", "high"), name="hy")  # the old pass
+    _pass(tmp_path, binary, pdf, "hybrid-engine", ("--effort", "medium"), name="src")
+    os.rename(tmp_path / "src", tmp_path / "hy.new")  # the new, complete, not swapped in
+    _pass(tmp_path, binary, pdf, "hybrid-engine", ("--effort", "medium"), name="hy")
+    assert _runs(binary) == 2  # no third run
+    assert json.loads((tmp_path / "hy" / ".done").read_text())["args"] == ["--effort", "medium"]
+    assert not (tmp_path / "hy.new").exists()
+
+
+def test_a_failed_new_pass_leaves_the_cached_pass_and_its_own_output(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf, "hybrid-engine", ("--effort", "medium"), name="hy")
+    before = (tmp_path / "hy" / ".done").read_text()
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    fail = bad / "mineru"
+    fail.write_text(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'mineru, version 3.4.2'; exit 0; fi\n"
+        'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out=$2; fi; shift; done\n'
+        'mkdir -p "$out/partial"; echo boom; exit 1\n'
+    )
+    fail.chmod(0o755)
+    with pytest.raises(merge_mod.PassFailed, match="exit 1"):
+        _pass(tmp_path, str(fail), pdf, "hybrid-engine", ("--effort", "high"), name="hy")
+    assert (tmp_path / "hy" / ".done").read_text() == before  # old pass untouched
+    assert (tmp_path / "hy.new" / "partial").exists()  # evidence kept until the next run
+
+
+def test_ctrl_c_kills_the_mineru_process_group(tmp_path, monkeypatch):
+    killed = {}
+
+    class Proc:
+        pid = 4242
+
+        def wait(self, timeout=None):
+            if "done" not in killed:
+                killed["done"] = True
+                raise KeyboardInterrupt
+            return -9
+
+    monkeypatch.setattr(merge_mod, "require_supported_mineru", lambda *a, **k: None)
+    monkeypatch.setattr(merge_mod.subprocess, "Popen", lambda *a, **k: Proc())
+    monkeypatch.setattr(merge_mod.os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(merge_mod.os, "killpg", lambda pg, sig: killed.setdefault("pg", pg))
+    with pytest.raises(KeyboardInterrupt):
+        _pass(tmp_path, "mineru", _pdf(tmp_path / "a.pdf"))
+    assert killed["pg"] == 4242
+
+
+@pytest.mark.parametrize(
+    ("url", "origin"),
+    [
+        ("http://[::1]:8000/v1", "http://[::1]:8000"),
+        ("http://gpu:notaport/", "http://gpu"),
+        ("https://user:pw@gpu/x?k=1", "https://gpu"),
+    ],
+)
+def test_the_server_origin(url, origin):
+    assert merge_mod._server_origin(url) == origin
 
 
 def test_a_symlinked_pass_folder_can_run_again(tmp_path):

@@ -38,7 +38,9 @@ past it instead of a restart. Each `.done` holds a key: the SHA-256 of the PDF, 
 same, and otherwise it runs again. The MinerU version, the backend and the server are recorded in
 `.done` but not compared, so a cached pass needs no MinerU.
 
-A `.done` from pdf2wiki 0.4.3 or earlier holds only `ok`. Such a pass is used, and the log gives one
+A pass that runs again is built in `<pass>.new`. The old pass stays until the new pass is complete,
+and a failed pass leaves its output in `<pass>.new` until the next run. A `.done` from pdf2wiki 0.4.3
+or earlier holds only `ok`. Such a pass is used, and the log gives one
 note for the book. See [output layout](output-layout.md) for the full tree and the code-verify
 markers.
 

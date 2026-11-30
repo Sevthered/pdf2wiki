@@ -570,8 +570,8 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=_cmd_qa_review)
     p = qsub.add_parser(
         "flags",
-        help="report code blocks the VLM diverged on (from blocks.json), "
-        "ranked across books — the highest-signal QA sample",
+        help="report the code blocks that the merge flagged (diverged or indent), "
+        "from blocks.json, ranked across books",
     )
     p.add_argument("blocks", nargs="+", help="one or more converted-book blocks.json paths")
     p.set_defaults(fn=_cmd_qa_flagged)

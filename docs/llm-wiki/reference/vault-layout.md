@@ -1,9 +1,9 @@
 # Vault layout
 
 The exact directory and file layout llm-wiki expects, and the trust markers it reads on vault pages.
-The plugin works with **any** vault in this shape — the [pdf2wiki](../../README.md) converter produces
-it, but you can build one by hand. Nothing about your domains or page names is hardcoded; the plugin
-discovers coverage from the vault itself.
+The plugin works with **any** vault in this shape. The [pdf2wiki](../../README.md) converter makes
+it, but you can build one by hand. Nothing about your domains or page names is hardcoded. The plugin
+finds the coverage from the vault itself.
 
 ## Directory layout
 
@@ -82,9 +82,8 @@ whole domain.
 
 ## Trust markers
 
-Pages carry honesty callouts. The plugin respects them and never presents flagged content as settled
-fact — a query answer carries the flag into the plan, and a review finding built on a flagged claim is
-labelled as such.
+Pages carry honesty callouts. The plugin never presents flagged content as settled fact. A query
+answer carries the flag into the plan. A review finding that uses a flagged claim shows the flag.
 
 | Marker | Meaning |
 |---|---|
@@ -93,11 +92,12 @@ labelled as such.
 | `[!contradiction]` | A book claim contradicted by other evidence. |
 | `[!bug]` | A real bug in the book's code, reconstructed on the page. |
 
-Beyond these markers, book content has a **publication era**: the vault is trusted for concepts,
-patterns, trade-offs, and gotchas, but version-sensitive facts (APIs, flags, defaults, values) are
-verified against current official docs before being relied on.
+Book content also has a **publication era**. The plugin trusts the vault for concepts, patterns,
+trade-offs and gotchas. It checks version-sensitive facts (APIs, flags, defaults, values) against
+current official docs before it uses them.
 
 ## Related
 
 - How the assets traverse this layout: [skills and agent](skills-and-agent.md).
-- Why the knowledge base is plain Markdown read just-in-time: [why an LLM wiki](../explanation/why-llm-wiki.md).
+- Why the knowledge base is plain Markdown read just-in-time:
+  [why an LLM wiki](../explanation/why-llm-wiki.md).

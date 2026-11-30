@@ -12,7 +12,7 @@ Consult the vault before planning or designing work in a domain it covers.
 | | |
 |---|---|
 | **Name** | `knowledge-query` |
-| **Triggers** | `/knowledge-query`; phrasing like "check the wiki", "what does the wiki say", "what do the books say"; a planning/design task in a covered domain when the project's `CLAUDE.md` subscribes to a vault. |
+| **Triggers** | `/knowledge-query`. Phrasing like "check the wiki", "what does the wiki say", "what do the books say". A planning/design task in a covered domain when the project's `CLAUDE.md` subscribes to a vault. |
 | **Tools** | The tools of the session. The skill sets no `allowed-tools`. It uses Read, Bash, Grep and Agent. |
 | **Input** | The planning question or design topic. |
 
@@ -47,31 +47,40 @@ into the answer, never presented as settled fact.
 
 ## `knowledge-review` skill
 
-In-depth, vault-grounded review/lint of a project. Reports; does not fix. Read-only on project code.
+In-depth, vault-grounded review/lint of a project. It reports and does not fix. It is read-only on
+project code.
 
 | | |
 |---|---|
 | **Name** | `knowledge-review` |
-| **Triggers** | `/knowledge-review`; "review against the wiki", "wiki-grounded review", "lint against the vault", "audit project with the knowledge vault". |
+| **Triggers** | `/knowledge-review`. "review against the wiki", "wiki-grounded review", "lint against the vault", "audit project with the knowledge vault". |
 | **Tools** | The tools of the session. The skill sets no `allowed-tools`. It uses Read, Grep, Glob, Bash, Agent and Write. |
-| **Input** | Optional scope argument: `/knowledge-review [path or area]` — default is the current project root; may narrow to a directory or a named domain. |
+| **Input** | Optional scope argument: `/knowledge-review [path or area]`. The default is the current project root. The argument can narrow the scope to a directory or a named domain. |
 
-**Behavior.** Five phases: (1) **detect** — read the vault's real `wiki/domains/`, inventory the
-project, and map file signals to the domains that actually exist; state detected scope before fanning
-out; (2) **checklist** — one `knowledge-researcher` agent per detected domain extracts a review
-checklist from the vault pages, each item tied to a `[[Page-Name]]` (which pages to anchor on is
-discovered, not hardcoded); (3) **review** — one read-only agent per (domain × area), comparing code to
-each checklist item and reporting satisfied items too; (4) **verify and rank** — drop any finding
-lacking both a `file:line` and a `[[Page-Name]]`, filter era-only findings against current docs,
-respect trust markers, dedup, and rank 🔴→🟠→🟡→🔵; (5) **report**.
+**Behavior.** The skill runs in five phases:
+
+1. **Detect.** It reads the real `wiki/domains/` of the vault and makes a list of the project files.
+   It maps the file signals to the domains that exist. It states the detected scope before it starts
+   more agents.
+2. **Checklist.** One `knowledge-researcher` agent for each detected domain writes a review checklist
+   from the vault pages. Each item cites a `[[Page-Name]]`. The agent finds the pages. They are not
+   hardcoded.
+3. **Review.** One read-only agent for each (domain × area) compares the code with each checklist
+   item. It also reports the items that the code satisfies.
+4. **Verify and rank.** The skill drops a finding that has no `file:line` or no `[[Page-Name]]`. It
+   drops a finding that shows only an outdated practice for the era of the book, unless the principle
+   is still correct. If it is not sure, it checks current official docs. It keeps the trust markers.
+   It removes duplicates and ranks the findings 🔴→🟠→🟡→🔵.
+5. **Report.**
+
 A domain that gets no checklist item with a page citation gets no reviewer. The report lists it under **Not
 covered by the vault**. The era filter reads the `year` field of the book. Saying "thorough"/"deep"
 adds an adversarial pass that tries to refute each 🔴/🟠 finding.
 
 **Output.** A severity-ranked findings table plus a **Satisfied** list and a **Not covered by the
-vault** list — see [review a project](../how-to/review-a-project.md#read-the-report). The `Write` tool
-is used only to save the report (offered under the project's own `wiki/meta/` if it has one, else a
-plain file); it is never used to write to the knowledge vault or to fix project code.
+vault** list — see [review a project](../how-to/review-a-project.md#read-the-report). The skill uses
+the `Write` tool only to save the report. It offers the project's own `wiki/meta/` if the project has
+one, else a plain file. It never writes to the knowledge vault and never changes project code.
 
 ## `knowledge-researcher` agent
 
@@ -98,8 +107,8 @@ pages stay out of the caller's context. Do **not** use it for a single known pag
    sequence add nothing necessary.
 5. It reads `wiki/index.md` and `wiki/domains/` only for a question about the scope of the vault or
    a review checklist request. It reads `hot.md` only for a question about recent vault work.
-6. It opens a raw book chapter only when a page cites the chapter and does not have the necessary
-   depth, or when the caller asks for the source passage. It finds the file in the table of
+6. It opens a raw book chapter when a page cites the chapter and does not have the necessary depth.
+   It also opens one when the caller asks for the source passage. It finds the file in the table of
    `<book-slug>-index.md`, because the `NN` prefix counts
    files, not chapters. It follows a cross-reference link in a chapter instead of a grep.
 
@@ -112,8 +121,9 @@ partial one.
   for example `retry 2/4/19 COVERED; quic 0/0/0 NONE`.
 
 - **Answer** — the distilled technical answer (mechanisms, code/config, parameter names and defaults,
-  trade-offs, step sequences); specifics over summary.
-- **Citations** — every claim tied to `[[Page-Name]]` plus path; all pages consulted listed.
+  trade-offs, step sequences). It prefers specifics to a summary.
+- **Citations** — each claim with its `[[Page-Name]]` and path. The list includes all pages that the
+  agent read.
 - **Flags** — any `[!warning]`/`[!gap]`/`[!contradiction]`/`[!bug]` callouts touching the answer,
   reproduced. Where version matters, the `year` of the book.
 - **Not covered** — what the vault does not answer, from what the gate and the pages actually showed.

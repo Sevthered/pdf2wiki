@@ -1,8 +1,8 @@
 # llm-wiki documentation
 
-llm-wiki is a standalone Claude Code plugin (MIT) that lets Claude **consult** and **review your
-code against** a plain-Markdown Obsidian knowledge vault — the "LLM Wiki" pattern: a knowledge base an
-LLM reads just-in-time, an alternative to RAG/embeddings.
+llm-wiki is a standalone Claude Code plugin (MIT). It lets Claude **consult** a plain-Markdown
+Obsidian knowledge vault and **review your code against** it. This is the "LLM Wiki" pattern: a
+knowledge base that an LLM reads just-in-time, as an alternative to RAG/embeddings.
 
 It works with **any** vault laid out as `wiki/{concepts,entities,sources,domains}/*.md` plus
 `wiki/{index,overview,hot,log}.md`. Coverage is discovered from the vault itself — nothing about your
@@ -25,7 +25,7 @@ Start here if the plugin is new to you.
 - [Configure the vault location](how-to/configure-vault-location.md) — the three-way resolution.
 - [Review a project](how-to/review-a-project.md) — run `knowledge-review` and read its report.
 
-## [Reference](reference/) — look up the facts
+## [Reference](reference/) — find the facts
 
 - [Skills and agent](reference/skills-and-agent.md) — precise reference for all three assets.
 - [Vault layout](reference/vault-layout.md) — the directories, files, and trust markers the plugin expects.

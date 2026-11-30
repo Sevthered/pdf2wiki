@@ -52,6 +52,15 @@ Background and design rationale.
 
 - [Architecture](architecture/architecture.md) — arc42-style overview with C4 diagrams.
 
+## [Decisions](decisions/)
+
+- [Architecture decision records](decisions/README.md) — the main design decisions and the
+  alternatives that pdf2wiki did not choose.
+
+## [Security](security/)
+
+- [Assurance case](security/assurance-case.md) — the security claims of pdf2wiki and their evidence.
+
 ## [llm-wiki plugin (Claude Code)](llm-wiki/)
 
 A standalone Claude Code plugin. It can **consult** a knowledge vault of the shape pdf2wiki builds,

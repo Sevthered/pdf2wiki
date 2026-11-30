@@ -559,7 +559,9 @@ def convert_book_cloud_merge(
     from ..config import load_config
     from .block import Block
     from .merge import (
+        CoverageError,
         collect_images,
+        coverage_gaps,
         detect_watermarks,
         merge,
         normalize_chapters_from_toc,
@@ -601,6 +603,16 @@ def convert_book_cloud_merge(
         base = _load_cloud_content_list(base_dir)  # code tokens (byte-clean, flat)
         hybrid = _load_cloud_content_list(hyb_dir)  # indentation + tables/Mermaid (corrupts code)
 
+        # the same coverage gate as the local merge (#150): no page with real text may be lost
+        gaps = coverage_gaps(pdf_path, 0, pages - 1, base)
+        covered = len({b.get("abs_page") for b in base})
+        say(f"coverage: {covered}/{pages} pages produced blocks; text-bearing gaps={len(gaps)}")
+        if gaps:
+            raise CoverageError(
+                f"FAILED coverage: {len(gaps)} text-bearing page(s) produced no blocks: {gaps} — "
+                "the cloud pipeline pass dropped them; investigate before trusting output."
+            )
+
         wm = detect_watermarks(base, pages)
         if wm:
             say(f"watermark(s) auto-detected: {[w[:50] for w in wm]}")
@@ -627,6 +639,6 @@ def convert_book_cloud_merge(
         say(f"graft stats: {stats}")
         say(f"wrote {work}/{slug}.md ({len(md)} chars)")
         return True, "\n".join(lines)
-    except CloudError as e:
+    except (CloudError, CoverageError) as e:
         say(f"FAILED (mineru.net Cloud merge): {e}")
         return False, "\n".join(lines)

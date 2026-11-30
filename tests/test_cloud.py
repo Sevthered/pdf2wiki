@@ -470,3 +470,49 @@ def test_a_non_utf8_token_file_never_shows_its_bytes(tmp_path):
     assert read.cause == "decode" and not read.value
     assert read.error == "not UTF-8 text (at byte offset 14)"
     assert "0xe9" not in read.error and "SECRET" not in read.error
+
+
+def _text_pdf(path, texts):
+    import pymupdf
+
+    doc = pymupdf.open()
+    for t in texts:
+        doc.new_page().insert_text((72, 72), t)
+    doc.save(path)
+    doc.close()
+
+
+def test_convert_cloud_merge_fails_when_a_text_page_produced_no_block(tmp_path, monkeypatch):
+    # #150: the cloud merge runs the same coverage gate as the local merge
+    pdf = tmp_path / "book.pdf"
+    _text_pdf(pdf, ["first page " * 10, "second page with real text " * 5])
+    cfg = load_config()
+    cfg.mineru_cloud.token = "t"
+    only_page_0 = [{"type": "text", "bbox": [10, 10, 200, 20], "page_idx": 0, "text": "first"}]
+
+    def fake_pass(pdf_path, model_version, token, cfg, dest_dir, say, timeout=None):
+        _write_content_list(dest_dir, only_page_0)
+        return dest_dir
+
+    monkeypatch.setattr(cloud, "_run_cloud_pass", fake_pass)
+    ok, log = cloud.convert_book_cloud_merge(str(pdf), "book", str(tmp_path / "out"), cfg=cfg)
+    assert ok is False
+    assert "FAILED coverage" in log and "[1]" in log
+    assert not (tmp_path / "out" / "book" / "book.md").exists()
+
+
+def test_convert_cloud_merge_passes_the_gate_when_every_text_page_has_blocks(tmp_path, monkeypatch):
+    pdf = tmp_path / "book.pdf"
+    _text_pdf(pdf, ["first page " * 10, ""])  # page 1 is blank: not a gap
+    cfg = load_config()
+    cfg.mineru_cloud.token = "t"
+    blocks = [{"type": "text", "bbox": [10, 10, 200, 20], "page_idx": 0, "text": "first"}]
+
+    def fake_pass(pdf_path, model_version, token, cfg, dest_dir, say, timeout=None):
+        _write_content_list(dest_dir, blocks)
+        return dest_dir
+
+    monkeypatch.setattr(cloud, "_run_cloud_pass", fake_pass)
+    ok, log = cloud.convert_book_cloud_merge(str(pdf), "book", str(tmp_path / "out"), cfg=cfg)
+    assert ok is True
+    assert "text-bearing gaps=0" in log

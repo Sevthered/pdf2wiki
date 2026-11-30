@@ -92,6 +92,9 @@ tables and diagrams take the vlm grid and Mermaid. The PDF's own ToC still drive
 normalization, read locally. Output is identical in shape to every other path (`<slug>.md` +
 `blocks.json` + `images/`), and is phase5-ready.
 
+Before the merge, the [coverage gate](troubleshoot.md#coverage-gate-hard-stop) runs on the pipeline
+pass, as it does on the local path. A page with real text and no block stops the conversion.
+
 ## Config
 
 ```toml

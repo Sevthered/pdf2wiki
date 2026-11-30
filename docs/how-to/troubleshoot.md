@@ -39,7 +39,8 @@ pages can still spike. Completed passes are cached, so re-running resumes.
 
 ## Coverage gate hard-stop
 
-**Symptom:** `convert` exits with a `CoverageError` that names one or more pages.
+**Symptom:** `convert` exits with a `CoverageError` that names one or more pages. With
+`--cloud-model merge`, the line starts with `FAILED (mineru.net Cloud merge): FAILED coverage`.
 
 **Why:** those pages have real text in the PDF but produced zero extracted blocks — extraction dropped
 them. pdf2wiki [refuses to emit a book with a silent hole](../explanation/how-the-merge-works.md#the-coverage-gate).

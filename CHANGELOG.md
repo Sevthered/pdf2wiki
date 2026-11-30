@@ -64,6 +64,10 @@ All notable changes to this project are documented here. The format is based on
   to the converter, so `convert_book` loaded the default config files again. The settings of an
   explicit `--config` file were lost for each book: the MinerU binary, the effort, the hybrid server
   and the segment size. A remote batch is not affected, because the host uses its own config.
+- **The cloud merge runs the coverage gate (#150).** `--cloud-model merge` did not check that each
+  page with real text produced a block. A page that the cloud pipeline pass dropped was lost with no
+  message. Now the merge stops with `FAILED coverage`, as the local merge does. The single cloud pass
+  has no block list, so it has no gate.
 - **The security assurance case cites code by function name (#159).** Its line numbers were out of
   date.
 

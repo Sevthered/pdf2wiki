@@ -60,6 +60,24 @@ All notable changes to this project are documented here. The format is based on
 - **`batch` refuses a duplicate slug (#149).** Before, the second book with the same slug was
   skipped as "already done", with no message. The check ignores case, because `Go` and `go` are one
   folder on macOS.
+- **A local `batch` converts with its own config (#144).** Before, `batch` did not give the config
+  to the converter, so `convert_book` loaded the default config files again. The settings of an
+  explicit `--config` file were lost for each book: the MinerU binary, the effort, the hybrid server
+  and the segment size. A remote batch is not affected, because the host uses its own config.
+- **A cached cloud pass is used only for the same PDF and the same settings (#146).** The single
+  cloud pass always used the folder `_cloud`. Thus `--cloud-model vlm` after `--cloud-model pipeline`
+  returned the `pipeline` result, and a new PDF under the same slug returned the old result. Now each
+  model has its own folder, `_cloud_<model>`. The `.done` file holds the SHA-256 of the PDF and of
+  the request settings (`language`, `extra_formats` and the model). A change deletes the pass before
+  the upload and runs it again. An empty or damaged `.done` is never trusted. A PDF that pdf2wiki
+  cannot read never deletes a cached pass. A merge pass from 0.4.3 or earlier has no hash, so
+  pdf2wiki uses it and says that it cannot check it. A single pass from 0.4.3 or earlier, in
+  `_cloud`, is not used, because its model is unknown. pdf2wiki says so.
+- **The cloud merge runs the coverage gate (#150).** `--cloud-model merge` did not check that each
+  page with real text produced a block. A page that the cloud pipeline pass dropped was lost with no
+  message. Now the merge stops with `FAILED coverage`, as the local merge does. The gate runs before
+  the vlm pass, so a failed book does not pay for it. The single cloud pass has no block list, so it
+  has no gate.
 - **The security assurance case cites code by function name (#159).** Its line numbers were out of
   date.
 

@@ -183,7 +183,12 @@ def run_batch(
         # FileNotFoundError (resolve_binary) here would abort the whole batch, violating the
         # documented "one book's failure does not abort the batch." Mark failed + continue.
         try:
-            ok, log = ex.convert(b["pdf"], slug, cfg.convert.out_root, timeout)
+            if isinstance(ex, LocalExecutor):
+                # the batch config (an explicit --config, CLI overrides) must reach convert_book;
+                # without it, convert_book loads the default config files again (#144)
+                ok, log = ex.convert(b["pdf"], slug, cfg.convert.out_root, timeout, cfg=cfg)
+            else:  # the remote host converts with its own config
+                ok, log = ex.convert(b["pdf"], slug, cfg.convert.out_root, timeout)
         except Exception as e:
             print(f"  CONVERT ERROR: {slug}: {e}")
             manifest[slug] = {

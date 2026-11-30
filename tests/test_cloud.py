@@ -132,6 +132,9 @@ def test_convert_cloud_happy_path(tmp_path, monkeypatch):
     assert md.exists() and "int x = 1;" in md.read_text()
     assert img.exists()
     assert "THIRD-PARTY cloud" in log  # egress warning surfaced
+    # #146: the single pass caches per model, and the marker records the PDF it was made from
+    marker = tmp_path / "out" / "book" / "_cloud_pipeline" / ".done"
+    assert marker.read_text().startswith("sha256 " + cloud._pdf_sha256(str(pdf)) + "\nsettings ")
 
 
 def test_convert_cloud_page_guard(tmp_path, monkeypatch):
@@ -470,3 +473,245 @@ def test_a_non_utf8_token_file_never_shows_its_bytes(tmp_path):
     assert read.cause == "decode" and not read.value
     assert read.error == "not UTF-8 text (at byte offset 14)"
     assert "0xe9" not in read.error and "SECRET" not in read.error
+
+
+def _text_pdf(path, texts):
+    import pymupdf
+
+    doc = pymupdf.open()
+    for t in texts:
+        doc.new_page().insert_text((72, 72), t)
+    doc.save(path)
+    doc.close()
+
+
+def test_convert_cloud_merge_fails_when_a_text_page_produced_no_block(tmp_path, monkeypatch):
+    # #150: the cloud merge runs the same coverage gate as the local merge
+    pdf = tmp_path / "book.pdf"
+    _text_pdf(pdf, ["first page " * 10, "second page with real text " * 5])
+    cfg = load_config()
+    cfg.mineru_cloud.token = "t"
+    only_page_0 = [{"type": "text", "bbox": [10, 10, 200, 20], "page_idx": 0, "text": "first"}]
+
+    def fake_pass(pdf_path, model_version, token, cfg, dest_dir, say, timeout=None):
+        _write_content_list(dest_dir, only_page_0)
+        return dest_dir
+
+    monkeypatch.setattr(cloud, "_run_cloud_pass", fake_pass)
+    ok, log = cloud.convert_book_cloud_merge(str(pdf), "book", str(tmp_path / "out"), cfg=cfg)
+    assert ok is False
+    assert "FAILED coverage" in log and "[1]" in log
+    assert not (tmp_path / "out" / "book" / "book.md").exists()
+
+
+def test_convert_cloud_merge_passes_the_gate_when_every_text_page_has_blocks(tmp_path, monkeypatch):
+    pdf = tmp_path / "book.pdf"
+    _text_pdf(pdf, ["first page " * 10, ""])  # page 1 is blank: not a gap
+    cfg = load_config()
+    cfg.mineru_cloud.token = "t"
+    blocks = [{"type": "text", "bbox": [10, 10, 200, 20], "page_idx": 0, "text": "first"}]
+
+    def fake_pass(pdf_path, model_version, token, cfg, dest_dir, say, timeout=None):
+        _write_content_list(dest_dir, blocks)
+        return dest_dir
+
+    monkeypatch.setattr(cloud, "_run_cloud_pass", fake_pass)
+    ok, log = cloud.convert_book_cloud_merge(str(pdf), "book", str(tmp_path / "out"), cfg=cfg)
+    assert ok is True
+    assert "text-bearing gaps=0" in log
+
+
+class _StopBeforeUpload(Exception):
+    pass
+
+
+def _stop_at_upload(monkeypatch):
+    def stop(u, what):
+        raise _StopBeforeUpload(what)
+
+    monkeypatch.setattr(cloud, "_require_https", stop)
+
+
+def _marker(pdf, model="pipeline", cfg=None):
+    c = (cfg or load_config()).mineru_cloud
+    settings = {
+        "model_version": model,
+        "enable_formula": True,
+        "enable_table": True,
+        "language": c.language,
+        "extra_formats": list(c.extra_formats),
+    }
+    return f"sha256 {cloud._pdf_sha256(str(pdf))}\nsettings {cloud._settings_sha256(settings)}\n"
+
+
+def _cached_pass(dest, marker):
+    dest.mkdir(parents=True)
+    (dest / ".done").write_text(marker)
+    (dest / "full.md").write_text("cached")
+
+
+def test_run_cloud_pass_reuses_a_pass_of_the_same_pdf(tmp_path, monkeypatch):
+    pdf = tmp_path / "book.pdf"
+    _make_pdf(pdf)
+    dest = tmp_path / "_cloud_pipeline"
+    _cached_pass(dest, _marker(pdf))
+    _stop_at_upload(monkeypatch)
+    said = []
+    cfg = load_config()
+    out = cloud._run_cloud_pass(str(pdf), "pipeline", "t", cfg, str(dest), said.append)
+    assert out == str(dest)
+    assert any("reusing cached" in s and "same PDF and settings" in s for s in said)
+
+
+def test_run_cloud_pass_runs_again_when_the_pdf_changed(tmp_path, monkeypatch):
+    # #146: a new edition under the same slug must not get the old result
+    pdf = tmp_path / "book.pdf"
+    _make_pdf(pdf, pages=2)
+    dest = tmp_path / "_cloud_pipeline"
+    _cached_pass(dest, "sha256 " + "0" * 64 + "\nsettings " + "0" * 64 + "\n")
+    _stop_at_upload(monkeypatch)
+    said = []
+    with pytest.raises(_StopBeforeUpload):
+        cloud._run_cloud_pass(str(pdf), "pipeline", "t", load_config(), str(dest), said.append)
+    assert any("PDF or the request settings changed" in s for s in said)
+    assert not (dest / "full.md").exists()  # the old result is gone before the new pass
+
+
+def test_run_cloud_pass_says_an_old_marker_cannot_be_checked(tmp_path, monkeypatch):
+    dest = tmp_path / "_cloud_pipeline"
+    _cached_pass(dest, "ok\n")  # written by pdf2wiki 0.4.3 and earlier
+    _stop_at_upload(monkeypatch)
+    said = []
+    out = cloud._run_cloud_pass(
+        str(tmp_path / "book.pdf"), "pipeline", "t", load_config(), str(dest), said.append
+    )
+    assert out == str(dest)
+    assert any("reusing cached" in s and "no PDF hash" in s for s in said)
+
+
+def test_single_cloud_pass_caches_each_model_in_its_own_folder(tmp_path, monkeypatch):
+    # #146: --cloud-model vlm after --cloud-model pipeline must not return the pipeline result
+    pdf = tmp_path / "book.pdf"
+    _make_pdf(pdf)
+    cfg = load_config()
+    cfg.mineru_cloud.token = "t"
+    dirs = []
+
+    def fake_pass(pdf_path, model_version, token, cfg, dest_dir, say, timeout=None):
+        dirs.append(os.path.basename(dest_dir))
+        raise cloud.CloudError("stop")
+
+    monkeypatch.setattr(cloud, "_run_cloud_pass", fake_pass)
+    for mv in ("pipeline", "vlm"):
+        cloud.convert_book_cloud(str(pdf), "book", str(tmp_path / "out"), cfg=cfg, model_version=mv)
+    assert dirs == ["_cloud_pipeline", "_cloud_vlm"]
+
+
+def test_single_cloud_pass_refuses_a_model_name_that_is_not_a_folder_name(tmp_path):
+    from pdf2wiki.slug import InvalidSlugError
+
+    cfg = load_config()
+    cfg.mineru_cloud.model_version = "../x"
+    with pytest.raises(InvalidSlugError):
+        cloud.convert_book_cloud(str(tmp_path / "b.pdf"), "book", str(tmp_path), cfg=cfg)
+
+
+def test_run_cloud_pass_keeps_the_cache_when_the_pdf_cannot_be_read(tmp_path, monkeypatch):
+    dest = tmp_path / "_cloud_pipeline"
+    _cached_pass(dest, "sha256 " + "0" * 64 + "\nsettings " + "0" * 64 + "\n")
+    _stop_at_upload(monkeypatch)
+    with pytest.raises(cloud.CloudError):
+        cloud._run_cloud_pass(
+            str(tmp_path / "missing.pdf"), "pipeline", "t", load_config(), str(dest), print
+        )
+    assert (dest / "full.md").exists()  # a wrong path must not cost a paid pass
+
+
+def test_run_cloud_pass_runs_again_when_a_request_setting_changed(tmp_path, monkeypatch):
+    # extra_formats = ["latex"] after a first run must not get the cached result without LaTeX
+    pdf = tmp_path / "book.pdf"
+    _make_pdf(pdf)
+    dest = tmp_path / "_cloud_pipeline"
+    _cached_pass(dest, _marker(pdf))
+    cfg = load_config()
+    cfg.mineru_cloud.extra_formats = ["latex"]
+    _stop_at_upload(monkeypatch)
+    said = []
+    with pytest.raises(_StopBeforeUpload):
+        cloud._run_cloud_pass(str(pdf), "pipeline", "t", cfg, str(dest), said.append)
+    assert any("request settings changed" in s for s in said)
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize("marker", ["", "garbage", "sha256 abc", "ok ok"])
+def test_run_cloud_pass_never_trusts_a_damaged_marker(tmp_path, monkeypatch, marker):
+    pdf = tmp_path / "book.pdf"
+    _make_pdf(pdf)
+    dest = tmp_path / "_cloud_pipeline"
+    _cached_pass(dest, marker)
+    _stop_at_upload(monkeypatch)
+    said = []
+    with pytest.raises(_StopBeforeUpload):
+        cloud._run_cloud_pass(str(pdf), "pipeline", "t", load_config(), str(dest), said.append)
+    assert any(".done is not valid" in s for s in said)
+
+
+def test_run_cloud_pass_clears_a_partial_pass_before_the_upload(tmp_path, monkeypatch):
+    pdf = tmp_path / "book.pdf"
+    _make_pdf(pdf)
+    dest = tmp_path / "_cloud_vlm"
+    dest.mkdir()
+    (dest / "old_content_list.json").write_text("[]")  # no .done: an interrupted pass
+    _stop_at_upload(monkeypatch)
+    with pytest.raises(_StopBeforeUpload):
+        cloud._run_cloud_pass(str(pdf), "vlm", "t", load_config(), str(dest), print)
+    assert not dest.exists()
+
+
+def test_run_cloud_pass_reports_a_folder_it_cannot_clear_as_a_cloud_error(tmp_path, monkeypatch):
+    pdf = tmp_path / "book.pdf"
+    _make_pdf(pdf)
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    dest = tmp_path / "_cloud_vlm"
+    dest.symlink_to(real)  # rmtree refuses a symlink
+    _stop_at_upload(monkeypatch)
+    with pytest.raises(cloud.CloudError, match="cannot clear"):
+        cloud._run_cloud_pass(str(pdf), "vlm", "t", load_config(), str(dest), print)
+
+
+def test_cloud_merge_runs_the_gate_before_the_paid_vlm_pass(tmp_path, monkeypatch):
+    pdf = tmp_path / "book.pdf"
+    _text_pdf(pdf, ["first page " * 10, "second page with real text " * 5])
+    cfg = load_config()
+    cfg.mineru_cloud.token = "t"
+    seen = []
+
+    def fake_pass(pdf_path, model_version, token, cfg, dest_dir, say, timeout=None):
+        seen.append(model_version)
+        _write_content_list(
+            dest_dir, [{"type": "text", "bbox": [1, 1, 9, 9], "page_idx": 0, "text": "first"}]
+        )
+        return dest_dir
+
+    monkeypatch.setattr(cloud, "_run_cloud_pass", fake_pass)
+    ok, _ = cloud.convert_book_cloud_merge(str(pdf), "book", str(tmp_path / "out"), cfg=cfg)
+    assert ok is False
+    assert seen == ["pipeline"]  # the vlm pass was never paid for
+
+
+def test_single_cloud_pass_says_an_old_cloud_folder_is_not_used(tmp_path, monkeypatch):
+    pdf = tmp_path / "book.pdf"
+    _make_pdf(pdf)
+    old = tmp_path / "out" / "book" / "_cloud"
+    old.mkdir(parents=True)
+    (old / ".done").write_text("ok\n")
+    cfg = load_config()
+    cfg.mineru_cloud.token = "t"
+
+    def fake_pass(*a, **k):
+        raise cloud.CloudError("stop")
+
+    monkeypatch.setattr(cloud, "_run_cloud_pass", fake_pass)
+    _, log = cloud.convert_book_cloud(str(pdf), "book", str(tmp_path / "out"), cfg=cfg)
+    assert "_cloud holds a cloud pass from pdf2wiki 0.4.3 or earlier" in log

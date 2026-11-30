@@ -69,12 +69,25 @@ def _fake_passes(monkeypatch, base, mineru=None):
     """Patch both MinerU entry points. Returns the list that records every hybrid call."""
     calls = []
 
-    def fake_chunks(mineru_bin, pdf, start, end, work, clean_cwd, env, seg=40, timeout=None):
+    def fake_chunks(
+        mineru_bin, pdf, start, end, work, clean_cwd, env, seg=40, timeout=None, cache=None
+    ):
         calls.append({"pass": "pipeline", "start": start, "end": end, "timeout": timeout})
         return list(base), None
 
     def fake_mineru(
-        mineru_bin, pdf, a, b, backend, extra, outdir, clean_cwd, env, label="", timeout=None
+        mineru_bin,
+        pdf,
+        a,
+        b,
+        backend,
+        extra,
+        outdir,
+        clean_cwd,
+        env,
+        label="",
+        timeout=None,
+        cache=None,
     ):
         calls.append({"pass": "hybrid", "a": a, "b": b, "backend": backend, "extra": list(extra)})
         if mineru is not None:

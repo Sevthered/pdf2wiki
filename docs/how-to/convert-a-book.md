@@ -32,6 +32,11 @@ Each MinerU pass is cached behind a `.done` sentinel. If a run fails partway, fi
 same command again — completed passes are skipped and the run resumes. Do **not** delete the `base_*` /
 `hy_*` directories unless you want a full re-conversion.
 
+A cached pass is used only for the same PDF and the same pass settings. A new edition of the book
+under the same `--name` runs every pass again. A new `effort` runs the hybrid passes again, and the
+pipeline passes stay cached. A merge-only run, after a change to pdf2wiki, uses every cached pass and
+needs no MinerU. The log says why a pass runs again.
+
 ## Next
 
 - Post-process and split into chapters: [post-process and split](post-process-and-split.md).

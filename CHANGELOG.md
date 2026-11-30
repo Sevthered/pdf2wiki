@@ -103,6 +103,16 @@ All notable changes to this project are documented here. The format is based on
   pages of the maintainer's private notes, a private research file or a work session. A contributor
   could not read them. Each one now points to a public ADR or doc page, or it gives the reason
   itself. The new test `test_no_private_refs.py` fails if such a name comes back.
+- **A cached MinerU pass is used only for the same PDF and the same pass (#145).** `.done` held
+  only `ok`, so a new edition under the same `--name`, or a new `effort`, used the old passes with no
+  message. Now `.done` is a JSON key: the SHA-256 of the PDF, the pass kind (`pipeline` or `hybrid`),
+  the pass arguments and the pages. A changed key runs that pass again, and only that pass. The key
+  does not hold pdf2wiki's version, so a merge-only run after a code change still uses every pass,
+  without MinerU. The MinerU version, the backend and the server are recorded, not compared. The log
+  warns when one book mixes MinerU versions. The local hybrid engine and an offload server are one
+  pass kind. A `.done` of 0.4.3 or earlier (`ok`) is used, with one note for the book. An empty or
+  damaged `.done` is never trusted. An unreadable PDF stops the book before a pass and deletes
+  nothing.
 - **The cloud merge runs the coverage gate (#150).** `--cloud-model merge` did not check that each
   page with real text produced a block. A page that the cloud pipeline pass dropped was lost with no
   message. Now the merge stops with `FAILED coverage`, as the local merge does. The gate runs before

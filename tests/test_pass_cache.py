@@ -1,0 +1,295 @@
+# SPDX-FileCopyrightText: 2026 Sevthered <Sevthered@users.noreply.github.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""A cached MinerU pass is reused only for the same PDF and the same pass (#145).
+
+The decisions (D1 to D4) are in the issue: the MinerU version is recorded, never compared; a
+marker from 0.4.3 or earlier (`ok`) is reused with one note per book; the local hybrid engine and
+an offload server are one pass kind; a changed key runs that pass again, and only that pass.
+
+Two rules from earlier work must hold: a cached pass needs no MinerU (a merge-only run works on a
+host without it), and a pass is never deleted because the PDF cannot be read.
+
+The fake `mineru` counts its real runs in a file, so each test sees exactly which passes ran.
+"""
+
+import json
+import os
+import sys
+
+import pymupdf
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+import pdf2wiki.convert.merge as merge_mod
+
+RUN = (
+    'echo run >> "$(dirname "$0")/runs"; '
+    'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out=$2; fi; shift; done; '
+    'mkdir -p "$out/book/txt"; echo "[]" > "$out/book/txt/book_content_list.json"'
+)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_versions(monkeypatch):
+    monkeypatch.setattr(merge_mod, "_VERSIONS", {})
+    monkeypatch.setattr(merge_mod, "_VERSION_LINES", {})
+
+
+def _mineru(tmp_path, version="mineru, version 3.4.2"):
+    d = tmp_path / "bin"
+    d.mkdir(parents=True, exist_ok=True)
+    m = d / "mineru"
+    m.write_text(
+        f"#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; exit 0; fi\n{RUN}\n"
+    )
+    m.chmod(0o755)
+    return str(m)
+
+
+def _runs(binary):
+    f = os.path.join(os.path.dirname(binary), "runs")
+    return len(open(f).read().split()) if os.path.exists(f) else 0
+
+
+def _pdf(path, text="page"):
+    d = pymupdf.open()
+    d.new_page().insert_text((72, 72), text)
+    d.save(str(path))
+    d.close()
+    return str(path)
+
+
+def _pass(tmp_path, binary, pdf, backend="pipeline", extra=("-m", "txt"), cache=None, name="p"):
+    return merge_mod.run_mineru(
+        binary,
+        pdf,
+        0,
+        0,
+        backend,
+        list(extra),
+        str(tmp_path / name),
+        str(tmp_path),
+        dict(os.environ),
+        cache=cache,
+    )
+
+
+def test_a_pass_writes_a_json_key(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf)
+    m = json.loads((tmp_path / "p" / ".done").read_text())
+    assert m["cache"] == 2
+    assert m["pdf_sha256"] == merge_mod.sha256_file(pdf)
+    assert m["pass"] == "pipeline" and m["args"] == ["-m", "txt"] and m["pages"] == [0, 0]
+    assert m["recorded"]["mineru"] == "mineru, version 3.4.2"
+
+
+def test_the_same_pdf_and_pass_is_reused_without_mineru(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf)
+    os.remove(binary)  # a merge-only run on a host with no MinerU
+    _pass(tmp_path, "/nonexistent/mineru", pdf)
+    assert _runs(binary) == 1
+
+
+def test_a_new_pdf_under_the_same_folder_runs_the_pass_again(tmp_path, capsys):
+    binary = _mineru(tmp_path)
+    _pass(tmp_path, binary, _pdf(tmp_path / "a.pdf", "first edition"))
+    _pass(tmp_path, binary, _pdf(tmp_path / "a.pdf", "second edition"))
+    assert _runs(binary) == 2
+    assert "pdf_sha256 changed" in capsys.readouterr().out
+
+
+def test_a_new_effort_runs_the_hybrid_pass_again(tmp_path, capsys):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf, "hybrid-engine", ("--effort", "medium"), name="hy")
+    _pass(tmp_path, binary, pdf, "hybrid-engine", ("--effort", "high"), name="hy")
+    assert _runs(binary) == 2
+    assert "args changed" in capsys.readouterr().out
+
+
+def test_the_offload_server_and_the_local_engine_share_a_hybrid_pass(tmp_path):
+    # D3: hybrid-engine and hybrid-http-client -u URL run the same VLM
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf, "hybrid-engine", ("--effort", "high"), name="hy")
+    _pass(
+        tmp_path,
+        binary,
+        pdf,
+        "hybrid-http-client",
+        ("--effort", "high", "-u", "http://box:30000"),
+        name="hy",
+    )
+    assert _runs(binary) == 1
+
+
+def test_the_recorded_backend_and_server_are_kept(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(
+        tmp_path,
+        binary,
+        pdf,
+        "hybrid-http-client",
+        ("--effort", "high", "-u", "http://box:30000"),
+        name="hy",
+    )
+    m = json.loads((tmp_path / "hy" / ".done").read_text())
+    assert m["pass"] == "hybrid" and m["args"] == ["--effort", "high"]
+    assert m["recorded"]["backend"] == "hybrid-http-client"
+    assert m["recorded"]["server"] == "http://box:30000"
+
+
+def test_an_old_ok_marker_is_reused_and_counted(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    out = tmp_path / "p" / "book" / "txt"
+    out.mkdir(parents=True)
+    (out / "book_content_list.json").write_text("[]")
+    (tmp_path / "p" / ".done").write_text("ok\n")
+    cache = merge_mod.PassCache.for_pdf(pdf)
+    _pass(tmp_path, binary, pdf, cache=cache)
+    assert _runs(binary) == 0
+    assert cache.legacy == [str(tmp_path / "p")]
+
+
+@pytest.mark.parametrize("marker", ["", "garbage", '{"cache": 2}', "[]", "ok ok"])
+def test_a_damaged_marker_is_never_trusted(tmp_path, marker, capsys):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf)
+    (tmp_path / "p" / ".done").write_text(marker)
+    _pass(tmp_path, binary, pdf)
+    assert _runs(binary) == 2
+    assert ".done is not valid" in capsys.readouterr().out
+
+
+def test_a_partial_pass_folder_is_cleared_before_the_run(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    stale = tmp_path / "p" / "old" / "txt"
+    stale.mkdir(parents=True)
+    (stale / "old_content_list.json").write_text('[{"type": "text", "text": "stale"}]')
+    blocks, _ = _pass(tmp_path, binary, pdf)  # no .done: an interrupted pass
+    assert blocks == []  # the stale content list was not read
+    assert not stale.exists()
+
+
+def test_an_unreadable_pdf_never_deletes_a_cached_pass(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf)
+    os.remove(pdf)
+    _pass(tmp_path, binary, pdf)  # a direct caller with a wrong path: no hash, so no comparison
+    assert _runs(binary) == 1
+    assert (tmp_path / "p" / ".done").exists()
+
+
+def test_the_book_reports_mixed_mineru_versions(tmp_path):
+    pdf = _pdf(tmp_path / "a.pdf")
+    old = _mineru(tmp_path / "old", "mineru, version 3.4.2")
+    new = _mineru(tmp_path / "new", "mineru, version 3.4.3")
+    cache = merge_mod.PassCache.for_pdf(pdf)
+    _pass(tmp_path, old, pdf, cache=cache, name="p1")
+    _pass(tmp_path, new, pdf, cache=cache, name="p2")
+    assert cache.versions == {"mineru, version 3.4.2", "mineru, version 3.4.3"}
+    assert any("mixes" in n for n in cache.notes())
+
+
+def test_one_note_for_old_passes(tmp_path):
+    cache = merge_mod.PassCache("0" * 64)
+    cache.legacy = ["a", "b", "c"]
+    notes = cache.notes()
+    assert len(notes) == 1 and "3 cached pass(es)" in notes[0]
+
+
+def _book_mineru(tmp_path):
+    """A `mineru` that writes one text block per page of its `-s`..`-e` range, and counts runs."""
+    d = tmp_path / "bookbin"
+    d.mkdir()
+    m = d / "mineru"
+    m.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "a = sys.argv[1:]\n"
+        "if a == ['--version']:\n"
+        "    print('mineru, version 3.4.2'); sys.exit(0)\n"
+        "open(os.path.join(os.path.dirname(__file__), 'runs'), 'a').write('run\\n')\n"
+        "out, s, e = a[a.index('-o') + 1], int(a[a.index('-s') + 1]), int(a[a.index('-e') + 1])\n"
+        "os.makedirs(os.path.join(out, 'book', 'txt'), exist_ok=True)\n"
+        "blocks = [{'type': 'text', 'page_idx': i, 'bbox': [0, 0, 9, 9], 'text': f'page {s + i}'}\n"
+        "          for i in range(e - s + 1)]\n"
+        "json.dump(blocks, open(os.path.join(out, 'book', 'txt', 'book_content_list.json'), 'w'))\n"
+    )
+    m.chmod(0o755)
+    return str(m)
+
+
+def _book_pdf(tmp_path, text="body text with enough characters to count as a real page"):
+    d = pymupdf.open()
+    for i in range(3):
+        d.new_page().insert_text((72, 100), f"Page {i} {text}")
+    p = tmp_path / "book.pdf"
+    d.save(str(p))
+    d.close()
+    return str(p)
+
+
+def _book_cfg(tmp_path, binary):
+    from pdf2wiki.config import Config
+
+    cfg = Config()
+    cfg.mineru.binary = binary
+    cfg.convert.workdir = str(tmp_path / "run")
+    return cfg
+
+
+def test_convert_book_reruns_nothing_for_the_same_book_even_without_mineru(tmp_path):
+    from pdf2wiki.convert.merge import convert_book
+
+    binary, pdf = _book_mineru(tmp_path), _book_pdf(tmp_path)
+    ok, _ = convert_book(pdf, "b", str(tmp_path / "out"), cfg=_book_cfg(tmp_path, binary))
+    assert ok and _runs(binary) == 1  # 3 plain-text pages: one pipeline pass, no hybrid run
+    ok, log = convert_book(pdf, "b", str(tmp_path / "out"), cfg=_book_cfg(tmp_path, "/nonexistent"))
+    assert ok, log  # a merge-only run: every pass is cached, no MinerU is needed
+    assert _runs(binary) == 1
+
+
+def test_convert_book_runs_the_passes_again_for_a_new_edition(tmp_path, capsys):
+    from pdf2wiki.convert.merge import convert_book
+
+    binary = _book_mineru(tmp_path)
+    cfg = _book_cfg(tmp_path, binary)
+    convert_book(_book_pdf(tmp_path), "b", str(tmp_path / "out"), cfg=cfg)
+    capsys.readouterr()
+    new = _book_pdf(tmp_path, "second edition text, long enough to count as a page")
+    ok, _ = convert_book(new, "b", str(tmp_path / "out"), cfg=cfg)
+    assert ok and _runs(binary) == 2
+    assert "pdf_sha256 changed since the cached pass" in capsys.readouterr().out
+
+
+def test_convert_book_gives_one_note_for_old_passes(tmp_path):
+    from pdf2wiki.convert.merge import convert_book
+
+    binary, pdf = _book_mineru(tmp_path), _book_pdf(tmp_path)
+    cfg = _book_cfg(tmp_path, binary)
+    convert_book(pdf, "b", str(tmp_path / "out"), cfg=cfg)
+    for done in (tmp_path / "out" / "b").glob("*/.done"):
+        done.write_text("ok\n")  # as pdf2wiki 0.4.3 wrote it
+    ok, log = convert_book(pdf, "b", str(tmp_path / "out"), cfg=cfg)
+    assert ok and _runs(binary) == 1
+    assert log.count("come from pdf2wiki 0.4.3 or earlier") == 1
+
+
+def test_convert_book_stops_on_an_unreadable_pdf_and_keeps_the_cache(tmp_path):
+    from pdf2wiki.convert.merge import convert_book
+
+    binary, pdf = _book_mineru(tmp_path), _book_pdf(tmp_path)
+    cfg = _book_cfg(tmp_path, binary)
+    convert_book(pdf, "b", str(tmp_path / "out"), cfg=cfg)
+    os.chmod(pdf, 0)
+    try:
+        ok, log = convert_book(pdf, "b", str(tmp_path / "out"), cfg=cfg)
+    finally:
+        os.chmod(pdf, 0o644)
+    assert not ok
+    assert "cannot read PDF" in log
+    assert list((tmp_path / "out" / "b").glob("*/.done"))  # nothing deleted

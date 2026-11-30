@@ -18,8 +18,10 @@ Fidelity rules learned from real books:
 """
 
 import ast
+import contextlib
 import difflib
 import glob
+import hashlib
 import itertools
 import json
 import os
@@ -29,6 +31,7 @@ import signal
 import subprocess
 import textwrap
 from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from typing import Any
 
 from .. import bookmeta
@@ -185,6 +188,7 @@ class UnsupportedMinerU(RuntimeError):
 # (path, mtime) -> (major, minor), or None when the binary gave no version. The mtime makes a
 # reinstall in the same venv count as a new binary.
 _VERSIONS: dict[tuple[str, int], tuple[int, int] | None] = {}
+_VERSION_LINES: dict[tuple[str, int], str] = {}  # the `mineru --version` line, for the pass marker
 
 
 def _probe_key(mineru_bin: str) -> tuple[str, int]:
@@ -212,13 +216,108 @@ def require_supported_mineru(mineru_bin: str, env: dict[str, str], clean_cwd: st
                 cwd=clean_cwd,
                 check=False,
             )
-            _VERSIONS[key] = mineru_cli.parse_version(f"{r.stdout}\n{r.stderr}")
+            found = mineru_cli.read_version(f"{r.stdout}\n{r.stderr}")
+            _VERSIONS[key] = found[0] if found else None
+            if found:
+                _VERSION_LINES[key] = found[1]
         except (OSError, subprocess.TimeoutExpired):
             _VERSIONS[key] = None
     v = _VERSIONS[key]
     why = mineru_cli.unsupported(v) if v else None
     if why:
         raise UnsupportedMinerU(f"{mineru_bin}: {why}. Install: {mineru_cli.fix(None)}", why)
+
+
+def sha256_file(path: str) -> str:
+    """The SHA-256 of a file, read in 1 MiB parts."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for part in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(part)
+    return h.hexdigest()
+
+
+@dataclass
+class PassCache:
+    """The cache state of one book's MinerU passes (#145).
+
+    A pass is reused only when its `.done` key is the same as the key of this run: the PDF hash,
+    the pass kind, the pass arguments and the pages. pdf2wiki's version and merge code are NOT in
+    the key, so a merge-only run after a code change reuses every pass. The MinerU version is
+    recorded but never compared, so a cached pass needs no MinerU. `legacy` collects the passes
+    reused from a `.done` of pdf2wiki 0.4.3 or earlier, and `versions` the MinerU versions that
+    made the passes of this book.
+    """
+
+    pdf_sha256: str | None
+    legacy: list[str] = field(default_factory=list)
+    versions: set[str] = field(default_factory=set)
+
+    @classmethod
+    def for_pdf(cls, pdf: str) -> "PassCache":
+        """A cache for `pdf`. A PDF that cannot be read gets no hash: then a cached pass is reused
+        unchecked and never deleted, because a wrong path must not cost a GPU pass."""
+        try:
+            return cls(sha256_file(pdf))
+        except OSError:
+            return cls(None)
+
+    def notes(self) -> list[str]:
+        out = []
+        if self.legacy:
+            out.append(
+                f"note: {len(self.legacy)} cached pass(es) come from pdf2wiki 0.4.3 or earlier and "
+                "have no key, so pdf2wiki cannot check that they are from this PDF and these "
+                "settings. Delete a pass folder to make it run again."
+            )
+        if len(self.versions) > 1:
+            out.append(
+                "warning: this book mixes passes from more than one MinerU version: "
+                + "; ".join(sorted(self.versions))
+                + ". Delete the older pass folders to make them run again."
+            )
+        return out
+
+
+_PASS_KEY = ("pdf_sha256", "pass", "args", "pages")
+
+
+def _pass_key(
+    pdf_sha256: str | None, backend: str, extra: list[str], a: int, b: int
+) -> dict[str, Any]:
+    """The fields that decide whether a cached pass is reused. The local hybrid engine and an
+    offload server run the same VLM, so they are one kind, and the server URL is not in it."""
+    args: list[str] = []
+    it = iter(extra)
+    for arg in it:
+        if arg == "-u":  # hybrid-http-client server URL: a deployment detail, recorded only
+            next(it, None)
+            continue
+        args.append(arg)
+    kind = "pipeline" if backend == "pipeline" else "hybrid"
+    return {"pdf_sha256": pdf_sha256, "pass": kind, "args": args, "pages": [a, b]}
+
+
+def _read_pass_marker(path: str) -> str | dict[str, Any] | None:
+    """`"legacy"` for the exact `ok` of pdf2wiki 0.4.3 and earlier, the marker for a valid key,
+    else None. None is never trusted: an empty file (a crash between open and write), a damaged
+    file or an unreadable one."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if text.strip() == "ok":
+        return "legacy"
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("cache") != 2:
+        return None
+    if not all(k in data for k in _PASS_KEY):
+        return None
+    return data
 
 
 def run_mineru(
@@ -233,8 +332,13 @@ def run_mineru(
     env: dict[str, str],
     label: str = "",
     timeout: int | None = None,
+    cache: PassCache | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Run a MinerU pass (cached). Returns (content_list, images_dir) with page_idx made ABSOLUTE.
+
+    A cached pass is reused only when its `.done` key matches this run (#145): see PassCache.
+    Otherwise the pass folder and its log are removed and the pass runs again. `cache` holds the
+    book's PDF hash; a direct caller without one gets it here.
 
     Cache is guarded by a `.done` sentinel written only after the subprocess exits 0 AND a
     content_list.json exists — so a pass that crashed mid-write is NEVER reused as complete
@@ -243,9 +347,40 @@ def run_mineru(
     MinerU stderr is never suppressed — it goes to the per-pass log file.
     """
     tag = label or backend
+    cache = cache if cache is not None else PassCache.for_pdf(pdf)
+    key = _pass_key(cache.pdf_sha256, backend, extra, a, b)
     done = f"{outdir}/.done"
     cl = glob.glob(f"{outdir}/*/*/*content_list.json")
-    if not (os.path.exists(done) and cl):
+    reuse = False
+    if os.path.exists(done) and cl:
+        marker = _read_pass_marker(done)
+        if marker == "legacy":
+            cache.legacy.append(outdir)
+            reuse = True
+        elif isinstance(marker, dict):
+            changed = [k for k in _PASS_KEY if marker.get(k) != key[k]]
+            if cache.pdf_sha256 is None:  # the PDF cannot be read: never delete a paid pass
+                changed = [k for k in changed if k != "pdf_sha256"]
+            if not changed:
+                reuse = True
+                version = (marker.get("recorded") or {}).get("mineru")
+                if isinstance(version, str) and version:
+                    cache.versions.add(version)
+            else:
+                print(
+                    f"  [{tag}] {', '.join(changed)} changed since the cached pass: running it again"
+                )
+        else:
+            print(f"  [{tag}] .done is not valid: running the pass again")
+    if not reuse:
+        # a stale pass, or a folder that a stopped pass left without .done: not ours to read
+        try:
+            if os.path.lexists(outdir):
+                shutil.rmtree(outdir)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(f"{outdir}.log")
+        except OSError as e:
+            raise PassFailed(f"FAILED pass [{tag}]: cannot clear the old pass {outdir}: {e}") from e
         require_supported_mineru(mineru_bin, env, clean_cwd)
         os.makedirs(outdir, exist_ok=True)
         # MinerU runs with cwd=clean_cwd (stdlib-shadow-safe), NOT pdf2wiki's cwd — so any relative path
@@ -313,8 +448,16 @@ def run_mineru(
                 f"FAILED pass [{tag}] pages {a}-{b}: exited 0 but produced no content_list.json. "
                 f"log: {outdir}.log"
             )
+        version = _VERSION_LINES.get(_probe_key(mineru_bin), "")
+        if version:
+            cache.versions.add(version)
+        recorded: dict[str, str] = {"mineru": version, "backend": backend}
+        if "-u" in extra and extra.index("-u") + 1 < len(extra):
+            recorded["server"] = extra[extra.index("-u") + 1]
         with open(done, "w", encoding="utf-8") as f:
-            f.write("ok\n")  # mark complete only now — guards partial-write reuse
+            # mark complete only now — guards partial-write reuse. The key decides reuse (#145)
+            json.dump({"cache": 2, **key, "recorded": recorded}, f, indent=1)
+            f.write("\n")
     path = sorted(cl)[0]
     imgdir = os.path.dirname(path)
     with open(path, encoding="utf-8") as f:
@@ -335,6 +478,7 @@ def run_pipeline_chunks(
     env: dict[str, str],
     seg: int = 40,
     timeout: int | None = None,
+    cache: PassCache | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Pipeline skeleton over [start,end] in fixed segments. A crash loses only the current
     segment; completed segments stay cached (.done) and resume on re-run. Blocks carry their own
@@ -356,6 +500,7 @@ def run_pipeline_chunks(
             env,
             label=f"pipeline {a}-{b}",
             timeout=timeout,
+            cache=cache,
         )
         base += blk
         first_img = first_img or img
@@ -915,6 +1060,12 @@ def convert_book(
         mineru_bin = cfg.mineru.resolve_binary()
         env = _mineru_env()
         clean_cwd = _clean_cwd(cfg.convert.workdir)
+        # the key of every pass of this book (#145): hashed once, before the PDF is opened, so an
+        # unreadable PDF stops the book here with its reason and no cached pass is touched
+        try:
+            cache = PassCache(sha256_file(pdf_path))
+        except OSError as e:
+            raise PassFailed(f"cannot read PDF '{pdf_path}': {e}") from e
         start = start or 0
         if end is None:
             with pymupdf.open(pdf_path) as doc:
@@ -934,6 +1085,7 @@ def convert_book(
             env,
             seg=cfg.convert.seg,
             timeout=timeout,
+            cache=cache,
         )
         total = end - start + 1
 
@@ -985,6 +1137,7 @@ def convert_book(
                     env,
                     label=f"hybrid {ra}-{rb}",
                     timeout=timeout,
+                    cache=cache,
                 )
             except PassFailed as e:
                 if not hy_url:
@@ -998,6 +1151,8 @@ def convert_book(
                     f"are cached and resume."
                 ) from e
             hybrid += hb  # only table/mermaid/latex/chart/code-indent used
+        for note in cache.notes():  # old passes with no key, mixed MinerU versions (#145)
+            say(note)
 
         wm = detect_watermarks(base, total)
         if wm:

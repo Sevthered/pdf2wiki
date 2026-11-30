@@ -103,4 +103,4 @@ A second marker flags a block whose tokens agreed but whose hybrid indentation f
 | `eq_swapped` / `eq_kept` | Equations where hybrid LaTeX replaced the base / was kept. |
 | `chart_enriched` / `charts` | Charts enriched with hybrid data / total charts. |
 | `images` | Images kept. |
-| `noise_dropped` | Caption-less tiny images and watermark blocks dropped. The watermark text is also removed where it is part of a prose line, but never inside a code block. |
+| `noise_dropped` | Caption-less tiny images and watermark blocks dropped. The watermark text is also removed where it is part of a prose line. In a code block, only a line that is the whole watermark is removed. A code line that also holds other text is never changed. |

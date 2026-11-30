@@ -136,7 +136,12 @@ def check_config(report: Any, explicit: bool | None = None) -> list[Check]:
                 )
             )
     for w in getattr(report, "warnings", []):
-        what = f"key {w.key} in [{w.section}]" if w.key else f"section [{w.section}]"
+        if w.key and w.section:
+            what = f"key {w.key} in [{w.section}]"
+        elif w.key:
+            what = f"top-level key {w.key}"
+        else:
+            what = f"section [{w.section}]"
         out.append(
             Check(
                 "core",

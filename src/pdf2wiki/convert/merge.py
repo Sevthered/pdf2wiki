@@ -32,8 +32,6 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from .. import bookmeta
-from ..phase5.fences import blocks as fence_blocks
-from ..phase5.fences import fence_for
 from ..slug import check_slug
 from . import mineru_cli
 from .block import Block
@@ -784,22 +782,28 @@ def normalize_chapters_from_toc(
 
 
 def scrub_watermarks(md: str, wm: set[str]) -> str:
-    """Replace each watermark with a space in the prose of `md`, never inside a fenced code block.
+    """Remove each watermark from `md` without changing code (#151).
 
-    The watermark can be part of a longer prose line (a caption, merged text), so the replace is a
-    plain string replace, as before. But a code block is the byte-exact pipeline text, and a short
-    line that repeats on most pages can also be code (#151). The fence lexer is the one phase 5
-    uses, so the scrub and the later steps agree on where code is.
+    In prose, the watermark can be part of a longer line (a caption, merged text), so each one is
+    replaced with a space, as before. A code block is the byte-exact pipeline text, so inside it
+    only a WHOLE line that is a watermark goes: MinerU can pull a page footer into a listing that
+    crosses a page break, and that footer can hold the buyer's name. A watermark inside a longer
+    code line is never changed. The fence lexer is the one phase 5 uses, so the scrub and the
+    later steps agree on where code is.
     """
     if not wm:
         return md
+    from ..phase5.fences import blocks as fence_blocks  # lazy: keep phase 5 off the convert path
+
     out: list[str] = []
     pos = 0
     for blk in fence_blocks(md):
         prose = md[pos : blk.offset]
         for w in wm:
             prose = prose.replace(w, " ")
-        out += [prose, blk.raw]
+        kept = [ln for ln in blk.body.split("\n") if ln.strip() not in wm]
+        body = "\n".join(kept)
+        out += [prose, blk.raw if body == blk.body else blk.rebuild(body=body)]
         pos = blk.offset + len(blk.raw)
     tail = md[pos:]
     for w in wm:
@@ -825,8 +829,15 @@ def render(b: Block) -> str:
             b.indent_flag
         ):  # tokens matched, but hybrid indentation looks broken (ast-parse failed)
             flag = "<!-- code-verify: hybrid indentation may be broken (failed a Python indent sanity check); verify manually. -->\n"
-        if body.lstrip().startswith("```"):  # MinerU already fenced it (with a language)
-            return flag + body
+        from ..phase5.fences import blocks as fence_blocks  # lazy: keep phase 5 off this path
+        from ..phase5.fences import fence_for
+
+        # MinerU already fenced it (with a language): keep it only if the body is exactly one
+        # closed block. A body that only STARTS with a fence (Markdown about Markdown) is wrapped.
+        if body.lstrip().startswith("```"):
+            found = list(fence_blocks(body.strip()))
+            if len(found) == 1 and found[0].raw == body.strip():
+                return flag + body
         fence = fence_for(body)  # a body with its own ``` line must not end the block (#153)
         return flag + f"{fence}{b.sub_type}\n{body}\n{fence}"
     if t == "list":

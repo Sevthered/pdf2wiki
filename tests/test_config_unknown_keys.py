@@ -7,6 +7,8 @@
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pdf2wiki.cli as cli
@@ -58,3 +60,21 @@ def test_doctor_shows_the_warning(tmp_path):
     report = load_config_report(_toml(tmp_path, "[convert]\ntimout = 100\n"))
     warns = [c for c in doctor.check_config(report, True) if c.status == doctor.WARN]
     assert len(warns) == 1 and "timout" in warns[0].detail
+
+
+def test_a_key_above_every_section_names_its_section(tmp_path):
+    r = load_config_report(_toml(tmp_path, "timeout = 100\n[convert]\nseg = 50\n"), strict=True)
+    (w,) = r.warnings
+    assert w.key == "timeout" and not w.section
+    assert "top-level key timeout" in w.message and "[convert]" in w.message
+
+
+@pytest.mark.parametrize("text", ['[book]\nslug = "x"\n', 'book = "x"\n'])
+def test_a_book_key_that_is_not_a_books_file_is_reported(tmp_path, text):
+    assert len(load_config_report(_toml(tmp_path, text), strict=True).warnings) == 1
+
+
+def test_doctor_names_a_top_level_key(tmp_path):
+    report = load_config_report(_toml(tmp_path, "timeout = 100\n"))
+    (c,) = [c for c in doctor.check_config(report, True) if c.status == doctor.WARN]
+    assert "top-level key timeout" in c.fix

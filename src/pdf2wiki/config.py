@@ -148,8 +148,8 @@ class ConfigProblem:
     # | "unknown" (a section or key that pdf2wiki does not have: a warning, never an error)
     kind: str
     message: str
-    section: str = ""  # kind "type" and "value" only
-    key: str = ""  # kind "type" and "value"; empty when the whole section is the wrong type
+    section: str = ""  # kind "type", "value" and "unknown"
+    key: str = ""  # kind "type", "value" and "unknown"; empty for a whole section
     expected: str = ""  # kind "type" and "value" only
 
 
@@ -243,11 +243,26 @@ def load_config_report(explicit_path: str | None = None, strict: bool = False) -
             problem(ConfigProblem(path, "read" if isinstance(e, OSError) else "parse", str(e)))
             continue
         report.files.append(ConfigFileInfo(path, True, data))
-        for section in data:
-            # `[[book]]` is the shape of a batch books file, which can be the same file
-            if section not in SECTIONS and section != "book":
-                msg = f"unknown section [{section}]{_did_you_mean(section, SECTIONS)}; pdf2wiki ignores it"
-                report.warnings.append(ConfigProblem(path, "unknown", msg, section))
+        for section, value in data.items():
+            if section in SECTIONS:
+                continue
+            # `[[book]]` (a list of tables) is the shape of a batch books file, so it is no typo
+            if (
+                section == "book"
+                and isinstance(value, list)
+                and all(isinstance(v, dict) for v in value)
+            ):
+                continue
+            if not isinstance(value, dict):  # a key above every [section] header
+                owners = [
+                    s for s in SECTIONS if section in {f.name for f in fields(getattr(defaults, s))}
+                ]
+                hint = f" (it belongs in [{owners[0]}])" if owners else ""
+                msg = f"top-level key {section}{hint}: keys belong in a [section]; pdf2wiki ignores it"
+                report.warnings.append(ConfigProblem(path, "unknown", msg, "", section))
+                continue
+            msg = f"unknown section [{section}]{_did_you_mean(section, SECTIONS)}; pdf2wiki ignores it"
+            report.warnings.append(ConfigProblem(path, "unknown", msg, section))
         for section in SECTIONS:
             if section not in data:
                 continue

@@ -61,3 +61,44 @@ def test_a_body_with_its_own_fence_renders_as_one_code_block(render):
 @pytest.mark.parametrize("render", [render_block, merge.render])
 def test_an_ordinary_body_keeps_the_three_backtick_fence(render):
     assert render(_code("x = 1")).startswith("```markdown\n")
+
+
+def test_a_fence_that_code_unescape_restores_widens_the_block():
+    # MinerU escaped the backticks; render keeps three, and phase 5 restores the real ``` lines
+    from pdf2wiki.phase5 import code_unescape
+
+    esc = "Use a fence:\n\\`\\`\\`python\nprint(1)\n\\`\\`\\`\nThat is all."
+    md = merge.render(_code(esc)) + "\n\nAfter the block."
+    fixed, _ = code_unescape.unescape(md)
+    (blk,) = list(fence_blocks(fixed))
+    assert "That is all." in blk.body and "```python" in blk.body
+    html = cmarkgfm.github_flavored_markdown_to_html(fixed)
+    assert html.count("<pre") == 1 and "<p>After the block.</p>" in html
+
+
+def test_a_body_that_only_starts_with_a_fence_is_wrapped():
+    body = "```python\nprint(1)\n```\nThat is all.\n```"
+    md = merge.render(_code(body)) + "\n\nAfter."
+    html = cmarkgfm.github_flavored_markdown_to_html(md)
+    assert html.count("<pre") == 1 and "That is all." in html.split("</pre>")[0]
+    assert "<p>After.</p>" in html
+
+
+def test_a_body_that_mineru_fenced_whole_is_kept_as_it_is():
+    body = "```python\nprint(1)\n```"
+    assert merge.render(_code(body)) == body
+
+
+def test_importing_the_converter_does_not_load_the_phase5_steps():
+    import subprocess
+
+    code = (
+        "import sys; sys.path.insert(0, 'src'); import pdf2wiki.convert.merge, pdf2wiki.render; "
+        "print('pdf2wiki.phase5.lang_retag' in sys.modules)"
+    )
+    root = os.path.join(os.path.dirname(__file__), "..")
+    # a fixed argv: the running interpreter and a constant script
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], cwd=root, capture_output=True, text=True, check=False
+    )
+    assert out.stdout.strip() == "False", out.stderr

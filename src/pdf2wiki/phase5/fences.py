@@ -87,14 +87,21 @@ class Block:
         """Re-emit this block, optionally with a new body and/or first info-string token.
 
         Indent, fence run, and any info-string remainder after the language token are preserved,
-        so `rebuild()` with no arguments returns `raw` byte-for-byte.
+        so `rebuild()` with no arguments returns `raw` byte-for-byte. One exception: a new body
+        with a backtick run at a line start as long as the fence would close the block early
+        (code_unescape can make one from `\\`\\`\\``). Then the fence and the closer get longer (#153).
         """
         info = self.info
         if lang is not None:
             rest = self.info.strip().split(None, 1)
             info = lang + (" " + rest[1] if len(rest) > 1 else "")
         new_body = self.body if body is None else body
-        return f"{self.indent}{self.fence}{info}\n{new_body}{self.closer}"
+        fence, closer = self.fence, self.closer
+        if body is not None:
+            needed = fence_for(new_body)
+            if len(needed) > len(fence):
+                fence, closer = needed, self.indent + needed
+        return f"{self.indent}{fence}{info}\n{new_body}{closer}"
 
 
 def blocks(md: str) -> Iterator[Block]:

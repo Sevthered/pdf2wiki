@@ -27,9 +27,11 @@ MINERU_API_TOKEN, then a token_file; it is never written to disk or logged.
 
 import contextlib
 import glob
+import hashlib
 import json
 import os
 import random
+import shutil
 import time
 import zipfile
 from collections.abc import Callable
@@ -116,6 +118,27 @@ def _safe_extract(zbytes: bytes, dest_dir: str) -> None:
                     f"refusing to extract unsafe zip member '{name}' (escapes {dest_dir})"
                 )
         z.extractall(dest_dir)
+
+
+def _pdf_sha256(path: str) -> str:
+    """The SHA-256 of a file, read in 1 MiB parts."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for part in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(part)
+    return h.hexdigest()
+
+
+def _recorded_sha256(marker: str) -> str | None:
+    """The PDF hash in a `.done` marker, or None for an old marker (`ok`) or an unreadable one."""
+    try:
+        with open(marker, encoding="utf-8") as f:
+            words = f.read().split()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if len(words) == 2 and words[0] == "sha256":
+        return words[1]
+    return None
 
 
 def _read_capped(resp: Any, limit: int, what: str) -> bytes:
@@ -317,6 +340,7 @@ def _run_cloud_pass(
     # if it and the extracted artifacts are already present (Idempotent-Message-Handling: check before
     # doing work). Cheap and avoids re-uploading + re-paying for a pass that already succeeded.
     done_marker = os.path.join(dest_dir, ".done")
+    digest = _pdf_sha256(pdf_path) if os.path.exists(pdf_path) else None
     existing = (
         glob.glob(f"{dest_dir}/full.md")
         + glob.glob(f"{dest_dir}/*/full.md")
@@ -324,10 +348,27 @@ def _run_cloud_pass(
         + glob.glob(f"{dest_dir}/*/*_content_list.json")
     )
     if os.path.exists(done_marker) and existing:
+        recorded = _recorded_sha256(done_marker)
+        if recorded is None:  # a marker from pdf2wiki 0.4.3 or earlier: "ok", no hash
+            say(
+                f"[{model_version}] reusing cached cloud pass in {dest_dir} (.done has no PDF hash, "
+                "so pdf2wiki cannot check that it is the same PDF — delete the folder to force a "
+                "new pass)"
+            )
+            return dest_dir
+        if recorded == digest:
+            say(
+                f"[{model_version}] reusing cached cloud pass in {dest_dir} (.done present, same "
+                "PDF) — no re-upload"
+            )
+            return dest_dir
+        if digest is None:  # never delete a paid pass because the PDF path is wrong
+            raise CloudError(f"cannot read PDF '{pdf_path}' to compare it with the cached pass")
+        # #146: a new edition under the same slug must not get the result of the old PDF
         say(
-            f"[{model_version}] reusing cached cloud pass in {dest_dir} (.done present) — no re-upload"
+            f"[{model_version}] the PDF changed since the cached pass in {dest_dir} — running it again"
         )
-        return dest_dir
+        shutil.rmtree(dest_dir)
 
     _require_https(c.base_url, "API base")
     say(
@@ -436,9 +477,13 @@ def _run_cloud_pass(
             ) from e
 
     zbytes = _retry("download", _download, tries=c.retries, base_delay=c.retry_base_delay, say=say)
+    if os.path.isdir(dest_dir):  # a pass that stopped before `.done` may have left files: not ours
+        shutil.rmtree(dest_dir)
     _safe_extract(zbytes, dest_dir)
     with open(done_marker, "w", encoding="utf-8") as f:
-        f.write("ok\n")  # mark complete only after a successful extract — guards partial reuse
+        # mark complete only after a successful extract — guards partial reuse. The hash is of the
+        # PDF that was uploaded, so a later run can tell a new PDF from the same one (#146)
+        f.write(f"sha256 {digest or _pdf_sha256(pdf_path)}\n")
     return dest_dir
 
 
@@ -480,6 +525,8 @@ def convert_book_cloud(
     cfg = cfg or load_config()
     c = cfg.mineru_cloud
     model_version = model_version or c.model_version
+    # it names the cache folder below, and [mineru_cloud].model_version comes from a TOML file
+    check_slug(model_version, "cloud model")
 
     lines: list[str] = []
 
@@ -494,8 +541,16 @@ def convert_book_cloud(
         if os.path.isdir(work):
             bookmeta.clear_sidecars(work)  # never leave an earlier run's sidecars beside the new md
         say(f"single cloud pass ({pages}p, model_version={model_version})")
+        # one folder per model (#146): a `vlm` run must not reuse a cached `pipeline` pass. The
+        # names match the merge passes, so a single pass and a merge share a pass of one model.
         pass_dir = _run_cloud_pass(
-            pdf_path, model_version, token, cfg, os.path.join(work, "_cloud"), say, timeout=timeout
+            pdf_path,
+            model_version,
+            token,
+            cfg,
+            os.path.join(work, f"_cloud_{model_version}"),
+            say,
+            timeout=timeout,
         )
 
         md_member = next(

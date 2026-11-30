@@ -64,6 +64,13 @@ All notable changes to this project are documented here. The format is based on
   to the converter, so `convert_book` loaded the default config files again. The settings of an
   explicit `--config` file were lost for each book: the MinerU binary, the effort, the hybrid server
   and the segment size. A remote batch is not affected, because the host uses its own config.
+- **A cached cloud pass is used only for the same PDF and the same model (#146).** The single cloud
+  pass always used the folder `_cloud`. Thus `--cloud-model vlm` after `--cloud-model pipeline`
+  returned the `pipeline` result, and a new PDF under the same slug returned the old result. Now each
+  model has its own folder, `_cloud_<model>`. The `.done` file holds the SHA-256 of the PDF. A
+  different PDF deletes the pass and runs it again. A pass from 0.4.3 or earlier has no hash, so
+  pdf2wiki uses it and says that it cannot check it. A PDF that pdf2wiki cannot read never deletes
+  a cached pass.
 - **The cloud merge runs the coverage gate (#150).** `--cloud-model merge` did not check that each
   page with real text produced a block. A page that the cloud pipeline pass dropped was lost with no
   message. Now the merge stops with `FAILED coverage`, as the local merge does. The single cloud pass

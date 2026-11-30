@@ -547,8 +547,8 @@ def test_a_head_symbol_space_never_decides_how_a_marker_is_read():
     A cut-back moves the marker to column 0, and a DEFERRAL becomes a REPAIR
     (`line_leading_marker_deferred` -> `list_markers`), which `_ACTIONS` promises never happens. A
     refusal keeps the Symbol space in front of the marker, so `classify` stops reading the marker
-    as line-leading, it becomes a stray, and a stray is DELETED -- the flattened nested list of
-    `bug-symbol-pua-nested-bullet-deleted`, which this project has shipped once already. It also
+    as line-leading, it becomes a stray, and a stray is DELETED -- a flattened nested list, a
+    defect that this project has shipped once already. It also
     left 857 shapes unstable across the chain's two passes, because the same pass deleted the
     marker that justified the refusal.
 

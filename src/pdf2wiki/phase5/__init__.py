@@ -145,7 +145,7 @@ def run_chain(
     existing file in place, and nothing downstream reads the whole-book file after the chain:
     `batch` copies `chapters/`. The repaired text is handed to `chapter_split.plan` directly,
     in both modes, so a dry run now plans the split on the text the chain produced rather than on
-    the unrepaired file (see bug-phase5-apply-rewrites-the-source-in-place).
+    the unrepaired file.
 
     Line endings: the file is read in Python's default universal-newline mode, so any `\\r\\n` or
     bare `\\r` in the source is translated to `\\n` before any step sees the text — every step below
@@ -154,7 +154,7 @@ def run_chain(
     line-ending change is a side effect of the chain running at all, not a separate decision.
     `symbol_pua.remap()` additionally carries its own CRLF guard for callers that hand it text
     directly rather than through this function; that guard cannot fire on anything read via
-    `run_chain`, by construction (see bug-pdf2wiki-crlf-guard-unreachable).
+    `run_chain`, by construction.
 
     Book metadata: from `pdf_path` when it is given, else from the `book.json` that `convert`
     writes beside `md_path`. The front of the repaired text then fills any field still empty

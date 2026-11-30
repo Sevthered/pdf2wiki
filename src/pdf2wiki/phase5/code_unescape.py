@@ -12,8 +12,8 @@ escapes (`\\n \\t \\d \\s \\w \\"`, escaped-backslash `\\\\`) and regex-structur
 (`. ( ) [ ] { } + ? | ^`) are preserved.
 
 Fixes ONLY within ``` code blocks (never prose, where markdown escaping is correct) and never inside
-```mermaid. Idempotent. See bug-backslash-escape-stripped (the `\\_`-only fix was incomplete: it left
-`\\$ \\* \\~` on both the flagged pipeline path and the hybrid path).
+```mermaid. Idempotent. An earlier fix for `\\_` alone was incomplete: it left `\\$ \\* \\~` on both
+the flagged pipeline path and the hybrid path.
 """
 
 import re

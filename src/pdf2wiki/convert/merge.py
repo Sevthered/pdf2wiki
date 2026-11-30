@@ -251,7 +251,8 @@ def run_mineru(
         # MinerU runs with cwd=clean_cwd (stdlib-shadow-safe), NOT pdf2wiki's cwd — so any relative path
         # handed to it resolves against the wrong directory and its output lands where our glob can't see
         # it (remote mode passes a home-relative --out). Absolutize the paths MinerU receives; abspath is
-        # idempotent for already-absolute (local) paths. See bug-pdf2wiki-remote-relative-outdir.
+        # idempotent for already-absolute (local) paths. See
+        # docs/decisions/0005-remote-mode-path-and-connection-hardening.md.
         cmd = [
             mineru_bin,
             "-p",
@@ -487,7 +488,7 @@ def transplant_indent(hybrid_body: str, pipe_body: str) -> tuple[str, bool]:
         # specials from the text layer; inside code they render literally. A blanket backslash strip
         # corrupts real code escapes (`\n`->`n`), so keep `\n \t \d \s \" \\` etc.; the negative
         # lookbehind keeps a real `\\X`. Regex-structural metachars (. ( ) [ ] { } + ? | ^) left alone.
-        # Mirrors phase5 code_unescape (universal net). See bug-backslash-escape-stripped.
+        # Mirrors phase5 code_unescape (universal net).
         pi.append(re.sub(r"(?<!\\)\\([$*~_`#@%&!])", r"\1", strip_callouts(l)))
     hy_ne = [l for l in hy if l.strip()]
     pi_ne = [l for l in pi if l.strip()]
@@ -505,7 +506,6 @@ def transplant_indent(hybrid_body: str, pipe_body: str) -> tuple[str, bool]:
     # through to the flat pipeline body, which is fine for brace languages but BREAKS Python.
     # Fuzzy-align the pipeline tokens to hybrid's (correct) indentation and keep it only when the
     # result is valid Python structure; otherwise flat fallback (no regression).
-    # See bug-python-indent-lost-diverge.
     if pi_ne and hy_ne:
         recovered = _recover_hybrid_indent(hy_ne, pi_ne)
         if recovered is not None:
@@ -961,7 +961,7 @@ def convert_book(
         # OpenAI-compatible MinerU server (hybrid-http-client -u URL) when a URL is configured. The
         # layout runs client-side; only the VLM inference is remote, so --effort (image-analysis /
         # Mermaid / chart transcription) is preserved. Pipeline always stays local.
-        # See decision-pdf2wiki-api-hybrid-offload.
+        # See docs/how-to/offload-hybrid-to-a-server.md.
         hy_url = (cfg.mineru.hybrid_server_url or "").strip()
         if hy_url:
             hy_backend = "hybrid-http-client"

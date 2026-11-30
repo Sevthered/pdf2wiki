@@ -14,7 +14,7 @@ Two shapes:
   * dual-pass merge (`convert_book_cloud_merge`, `--cloud-model merge`): run BOTH `pipeline` and `vlm` in
     the cloud, pull back each `content_list.json`, and feed them into our existing pure-Python `merge()`
     locally — clean code (pipeline tokens) AND indentation/tables/Mermaid (vlm), fully GPU-less. Gate-
-    verified 2026-07-23 (research/2026-07-23-cloud-dual-merge-architecture, decision-pdf2wiki-cloud-dual-merge).
+    verified 2026-07-23 on a real book. See "How `merge` works" in docs/how-to/convert-in-the-cloud.md.
 
 ⚠ DATA EGRESS: this uploads the source PDF to a third-party cloud. Only reachable behind the explicit
 `--mineru-cloud` opt-in, and it logs the upload loudly. Do not use for material you cannot send offsite.
@@ -636,7 +636,7 @@ def convert_book_cloud_merge(
     """Convert one book via TWO mineru.net Cloud passes (pipeline + vlm) merged locally with our
     base-driven merge. Returns (ok, log_text). GPU-less, no local MinerU — full dual-backend quality
     (clean code from pipeline tokens, indentation/tables/Mermaid from vlm). See
-    decision-pdf2wiki-cloud-dual-merge / research/2026-07-23-cloud-dual-merge-architecture.
+    "How `merge` works" in docs/how-to/convert-in-the-cloud.md.
     Raises InvalidSlugError, before any work, for a slug that is not one safe folder name.
     """
     check_slug(slug, "slug")  # before the upload, and before any folder is made under out_root

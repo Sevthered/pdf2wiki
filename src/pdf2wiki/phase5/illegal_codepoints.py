@@ -8,7 +8,7 @@ A raw ``U+0000`` in a markdown page makes the file **binary** to most tooling. `
 inside it and reports nothing, so the page becomes invisible to the dead-link, orphan and content
 lints that guard the vault -- a silent hole in every downstream check, not a cosmetic defect.
 
-Provenance (see wiki ``bug-converter-maps-uffff-to-nul``): *Modern C++ Tutorial* p55 prints
+Provenance: *Modern C++ Tutorial* p55 prints
 
     throw std::out_of_range(" .");
 

@@ -379,7 +379,7 @@ def _obsidian_heading_hits(target, href):
 
 
 def test_the_obsidian_model_matches_the_click_test():
-    """The links clicked in Obsidian 1.14.5 (session 77) and what each one did."""
+    """The links clicked in Obsidian 1.14.5 (2026-11-01) and what each one did."""
     a = (
         "## 6.3 Setup: the basics\n\n## 7.1 Memory is not enough (literally)\n\n"
         "## Listing 7.11 LFU cache get, Java version\n\n## **6.4** Bold number\n"

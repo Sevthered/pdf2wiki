@@ -7,8 +7,9 @@ Markdown files with Claude Code's own tools.
 
 - **Claude Code** with plugin support.
 - A **knowledge vault** to read, laid out as described in [vault layout](../reference/vault-layout.md).
-  You can install the plugin without a vault. To use the plugin, you need a vault. Build one with
-  [pdf2wiki](../../README.md) or by hand.
+  You can install the plugin without a vault. To use the plugin, you need a vault with `wiki/`
+  pages. [pdf2wiki](../../README.md) writes the book chapters, and an ingest step or you write the
+  pages.
 
 ## Install
 

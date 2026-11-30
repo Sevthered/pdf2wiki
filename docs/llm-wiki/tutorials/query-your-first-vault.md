@@ -7,8 +7,9 @@ from the pages of the vault.
 You need the plugin installed ([install the plugin](../how-to/install.md)) and a vault to read. A vault
 is any Obsidian-style directory laid out as `wiki/{concepts,entities,sources,domains}/*.md` plus
 `wiki/{index,overview,hot,log}.md`. If you don't have one, the companion
-[pdf2wiki](../../README.md) converter builds one from PDF books. You can also write one by hand in
-the [expected layout](../reference/vault-layout.md).
+[pdf2wiki](../../README.md) converter writes the chapters of your PDF books. An ingest step then
+writes the `wiki/` pages from them. You can also write the pages by hand in the
+[expected layout](../reference/vault-layout.md).
 
 ## Step 1 — Point the plugin at your vault
 

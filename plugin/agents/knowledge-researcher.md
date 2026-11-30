@@ -48,6 +48,9 @@ each body hit for a PASSING term (15 lines at most per list), and a last `Covera
 page into your context. If the path above still shows `${CLAUDE_PLUGIN_ROOT}`, find the script with
 `find ~/.claude/plugins -name vault_coverage.py`.
 
+**If the script exits 2**, it prints one `error:` line: a path that is not the vault root, or a vault
+with no `wiki/` folder. Show that line to the user and stop. Do not search the vault another way.
+
 **Short terms false-match.** `quic` matches "quick", and `nat` matches "NATS" and "Signature": use
 `\b`. Read the body match lines that the script prints before you trust a PASSING verdict. A hit that
 is clearly about something else does not count: give the count without it, and say so

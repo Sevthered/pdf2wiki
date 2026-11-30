@@ -16,8 +16,9 @@ vector store.
 
 Coverage is discovered **from the vault itself** (a grep over the pages, plus `wiki/domains/` and
 `wiki/index.md` for scope) — nothing about your domains or page names is hardcoded. The companion
-[pdf2wiki](https://github.com/Sevthered/pdf2wiki)
-converter builds a vault in this shape from PDFs, but you can build one by hand or with any tool.
+[pdf2wiki](https://github.com/Sevthered/pdf2wiki) converter writes the book chapters
+(`<domain>/<book-slug>/`), not the `wiki/` pages. An ingest step writes those pages from the
+chapters, or you write them by hand. Without them, the plugin finds no topic.
 
 ## What's in it (v0.2 — query side)
 

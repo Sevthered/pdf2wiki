@@ -63,9 +63,12 @@ Background and design rationale.
 
 ## [llm-wiki plugin (Claude Code)](llm-wiki/)
 
-A standalone Claude Code plugin. It can **consult** a knowledge vault of the shape pdf2wiki builds,
-and **review your code against** one. This is the query side of the "LLM Wiki" pattern. It works
-with any such vault and does not require pdf2wiki. See the [llm-wiki docs](llm-wiki/README.md).
+A standalone Claude Code plugin. It can **consult** a knowledge vault and **review your code
+against** one. This is the query side of the "LLM Wiki" pattern. See the
+[llm-wiki docs](llm-wiki/README.md).
+
+The plugin reads the `wiki/` pages of a vault. An ingest step writes them, for example from
+pdf2wiki's chapters, or you write them by hand. pdf2wiki alone does not write them.
 
 ---
 

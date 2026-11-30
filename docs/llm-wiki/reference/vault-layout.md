@@ -1,9 +1,13 @@
 # Vault layout
 
 The exact directory and file layout llm-wiki expects, and the trust markers it reads on vault pages.
-The plugin works with **any** vault in this shape. The [pdf2wiki](../../README.md) converter makes
-it, but you can build one by hand. Nothing about your domains or page names is hardcoded. The plugin
-finds the coverage from the vault itself.
+The plugin works with **any** vault in this shape. Nothing about your domains or page names is
+hardcoded. The plugin finds the coverage from the vault itself.
+
+The [pdf2wiki](../../README.md) converter writes only the book folders: `<domain>/<book-slug>/`. The
+`wiki/` pages come from an ingest step that reads the chapters: for example Claude with an ingest
+skill, or you by hand. The plugin needs the `wiki/` pages. A vault with no `wiki/` folder stops its
+coverage check with an error.
 
 ## Directory layout
 

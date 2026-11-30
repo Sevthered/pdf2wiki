@@ -57,6 +57,7 @@ deliberate:
 ## Where it fits
 
 llm-wiki reads a vault. It does not build one. It is query side only — ingest tooling to build and
-extend a vault is a later release. To create a vault in the shape the plugin expects, the companion
-[pdf2wiki](../../README.md) converter distills PDF books into it, or you can author pages by hand
-following the [vault layout](../reference/vault-layout.md).
+extend a vault is a later release. The companion [pdf2wiki](../../README.md) converter writes the
+chapters of PDF books into a vault. The `wiki/` pages that the plugin reads come from an ingest step
+over those chapters, or you can author them by hand following the
+[vault layout](../reference/vault-layout.md).

@@ -143,8 +143,15 @@ def main(argv: list[str]) -> int:
         print((__doc__ or "").strip(), file=sys.stderr)
         return 2
     vault = Path(argv[0]).expanduser()
+    if not vault.is_dir():
+        print(f"error: {vault} is not a folder: give the vault root", file=sys.stderr)
+        return 2
     if not (vault / "wiki").is_dir():
-        print(f"error: {vault}/wiki is not a folder", file=sys.stderr)
+        print(
+            f"error: {vault} has no wiki/ folder. The plugin reads the wiki/ pages that an ingest "
+            "step writes (from book chapters, for example) or that you write by hand.",
+            file=sys.stderr,
+        )
         return 2
     compiled = []
     for term in argv[1:]:
@@ -154,6 +161,12 @@ def main(argv: list[str]) -> int:
             print(f"error: {term!r} is not a valid regular expression: {e}", file=sys.stderr)
             return 2
     pages = load(vault)
+    if not pages:  # a wiki/ with no pages: every topic is NONE, so say why
+        print(
+            f"warning: {vault}/wiki/concepts and wiki/entities hold no pages, so no topic is "
+            "covered. The ingest step that writes them has not run.",
+            file=sys.stderr,
+        )
     summaries = []
     for term, rx in compiled:
         summary, detail = count(pages, term, rx)

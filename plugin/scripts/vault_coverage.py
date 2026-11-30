@@ -144,7 +144,11 @@ def main(argv: list[str]) -> int:
         return 2
     vault = Path(argv[0]).expanduser()
     if not (vault / "wiki").is_dir():
-        print(f"error: {vault}/wiki is not a folder", file=sys.stderr)
+        print(
+            f"error: {vault}/wiki is not a folder. The plugin reads the wiki/ pages that an ingest "
+            "step writes from the book chapters; pdf2wiki alone writes only the chapters.",
+            file=sys.stderr,
+        )
         return 2
     compiled = []
     for term in argv[1:]:

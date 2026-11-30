@@ -6,8 +6,11 @@ knowledge base that an LLM reads just-in-time, as an alternative to RAG/embeddin
 
 It works with **any** vault laid out as `wiki/{concepts,entities,sources,domains}/*.md` plus
 `wiki/{index,overview,hot,log}.md`. Coverage is discovered from the vault itself — nothing about your
-domains or page names is hardcoded. It pairs with the [pdf2wiki](../README.md) converter, which builds
-such a vault from PDFs, but does not require it.
+domains or page names is hardcoded.
+
+The [pdf2wiki](../README.md) converter writes the chapter files of each book, not the `wiki/` pages.
+An ingest step writes those pages from the chapters, and the plugin reads them. Without `wiki/`
+pages, the plugin cannot answer, and its coverage check stops with an error.
 
 The plugin ships the **query side only** — two skills and one agent. Ingest tooling is a later release.
 

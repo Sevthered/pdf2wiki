@@ -121,6 +121,11 @@ All notable changes to this project are documented here. The format is based on
   follow that log while a pass runs. A cached pass keeps its own log until a new pass is complete. A
   missing MinerU fails the book only when a pass must run. The recorded server keeps only its scheme, host and
   port.
+- **llm-wiki plugin 0.2.1: the docs say what the plugin needs (#154).** The README said that the plugin works with
+  any vault in the shape that pdf2wiki produces. But pdf2wiki writes only the book chapters, and the
+  plugin reads the `wiki/` pages that an ingest step writes from them. On a vault that only pdf2wiki
+  made, the coverage check stopped with exit code 2. The README and the llm-wiki docs now say this,
+  and the error message of `vault_coverage.py` names the missing step.
 - **The cloud merge runs the coverage gate (#150).** `--cloud-model merge` did not check that each
   page with real text produced a block. A page that the cloud pipeline pass dropped was lost with no
   message. Now the merge stops with `FAILED coverage`, as the local merge does. The gate runs before

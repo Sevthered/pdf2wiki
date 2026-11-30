@@ -60,11 +60,14 @@ New here? Follow the guided [tutorial: convert your first book](docs/tutorials/c
 
 ## Query the vault: the `llm-wiki` plugin
 
-pdf2wiki *builds* a knowledge vault. The bundled **`llm-wiki`** Claude Code plugin *reads* one. Claude
-can consult it while you plan, and review your code against it. It always cites the exact
-`[[Page-Name]]`. It's the "LLM Wiki" pattern (an alternative to RAG/embeddings): plain Markdown read
-just-in-time, with coverage discovered from the vault itself. Standalone (works with any vault in the
-shape pdf2wiki produces) and **MIT-licensed**.
+pdf2wiki writes the chapters of each book. The bundled **`llm-wiki`** Claude Code plugin *reads* a
+knowledge vault. Claude can consult it while you plan, and review your code against it. It always
+cites the exact `[[Page-Name]]`. It's the "LLM Wiki" pattern (an alternative to RAG/embeddings):
+plain Markdown read just-in-time, with coverage discovered from the vault itself. **MIT-licensed.**
+
+The plugin reads the `wiki/` concept and entity pages of a vault, not the chapter files. pdf2wiki does
+not write those pages. An ingest step writes them from the chapters: for example Claude with an
+ingest skill, or you by hand. See [vault layout](docs/llm-wiki/reference/vault-layout.md).
 
 ```bash
 claude plugin marketplace add https://github.com/Sevthered/pdf2wiki

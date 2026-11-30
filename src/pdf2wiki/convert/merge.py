@@ -251,7 +251,8 @@ def run_mineru(
         # MinerU runs with cwd=clean_cwd (stdlib-shadow-safe), NOT pdf2wiki's cwd — so any relative path
         # handed to it resolves against the wrong directory and its output lands where our glob can't see
         # it (remote mode passes a home-relative --out). Absolutize the paths MinerU receives; abspath is
-        # idempotent for already-absolute (local) paths. See docs/decisions/0005.
+        # idempotent for already-absolute (local) paths. See
+        # docs/decisions/0005-remote-mode-path-and-connection-hardening.md.
         cmd = [
             mineru_bin,
             "-p",

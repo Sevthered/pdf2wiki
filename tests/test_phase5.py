@@ -453,7 +453,7 @@ def test_html_page_with_inline_script_is_html():
 
 
 # ---------- lang_retag: overclaim guards (found reviewing PR #43/#44 against their own diffs) ----------
-# Session-22 added the brace-family branches; each of these overclaimed blocks that already had a
+# An earlier change added the brace-family branches; each of these overclaimed blocks that already had a
 # correct home. All priced against the 1674-page reference vault before landing: 0 BROKEN.
 
 
@@ -788,7 +788,7 @@ def test_mermaid_arrow_inside_a_mixed_delimiter_label_is_not_an_edge():
 # writes it. The greedy match closed a pseudocode label at the last `"]` in its code, and left the
 # rest of the label outside it (advanced-algorithms-and-data-structures, a raw book). With text
 # after the `"]`, the label is unclosed, and the output is the 0.4.1 output. That is also true for
-# a mermaid tail, such as an edge text, a `;` or a second closer: measured on 25 raw books in
+# a mermaid tail, such as an edge text, a `;` or a second closer: measured on 25 raw books on
 # 2026-11-13, 19 of 21 such closes are at the end of the line or before an arrow, and none has a
 # mermaid tail.
 @pytest.mark.parametrize(

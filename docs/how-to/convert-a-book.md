@@ -35,7 +35,8 @@ same command again — completed passes are skipped and the run resumes. Do **no
 A cached pass is used only for the same PDF and the same pass settings. A new edition of the book
 under the same `--name` runs every pass again. A new `effort` runs the hybrid passes again, and the
 pipeline passes stay cached. A merge-only run, after a change to pdf2wiki, uses every cached pass and
-needs no MinerU. The log says why a pass runs again.
+needs no MinerU. The log says why a pass runs again. pdf2wiki keeps the old pass until the new pass
+is complete, so a failed new pass costs nothing.
 
 ## Next
 

@@ -70,7 +70,17 @@ def _fake_passes(monkeypatch, base, mineru=None):
     calls = []
 
     def fake_chunks(
-        mineru_bin, pdf, start, end, work, clean_cwd, env, seg=40, timeout=None, cache=None
+        mineru_bin,
+        pdf,
+        start,
+        end,
+        work,
+        clean_cwd,
+        env,
+        seg=40,
+        timeout=None,
+        cache=None,
+        say=print,
     ):
         calls.append({"pass": "pipeline", "start": start, "end": end, "timeout": timeout})
         return list(base), None
@@ -88,6 +98,7 @@ def _fake_passes(monkeypatch, base, mineru=None):
         label="",
         timeout=None,
         cache=None,
+        say=print,
     ):
         calls.append({"pass": "hybrid", "a": a, "b": b, "backend": backend, "extra": list(extra)})
         if mineru is not None:
@@ -210,8 +221,8 @@ def test_local_hybrid_failure_is_reported_not_raised(tmp_path, monkeypatch):
 
 
 def test_missing_mineru_binary_is_reported_not_raised(tmp_path, monkeypatch):
+    # #145: a missing MinerU fails the book only when a pass must run (no cached pass here)
     pdf = _pdf(tmp_path, pages=1)
-    _fake_passes(monkeypatch, [_blk(0)])
     monkeypatch.setattr(shutil, "which", lambda _name: None)
     cfg = _cfg(tmp_path)
     cfg.mineru.binary = ""  # force PATH discovery, which now finds nothing
@@ -219,7 +230,19 @@ def test_missing_mineru_binary_is_reported_not_raised(tmp_path, monkeypatch):
     ok, log = convert_book(pdf, "slug", str(tmp_path / "out"), cfg=cfg)
 
     assert ok is False
-    assert "mineru CLI not found on PATH" in log
+    assert "mineru CLI is not found on PATH" in log
+
+
+def test_missing_mineru_binary_is_fine_when_every_pass_is_cached(tmp_path, monkeypatch):
+    pdf = _pdf(tmp_path, pages=1)
+    _fake_passes(monkeypatch, [_blk(0)])  # every pass cached
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    cfg = _cfg(tmp_path)
+    cfg.mineru.binary = ""
+
+    ok, log = convert_book(pdf, "slug", str(tmp_path / "out"), cfg=cfg)
+
+    assert ok is True, log
 
 
 def test_watermark_is_scrubbed_from_the_written_markdown(tmp_path, monkeypatch):

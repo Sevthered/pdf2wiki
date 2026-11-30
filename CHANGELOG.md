@@ -110,9 +110,12 @@ All notable changes to this project are documented here. The format is based on
   does not hold pdf2wiki's version, so a merge-only run after a code change still uses every pass,
   without MinerU. The MinerU version, the backend and the server are recorded, not compared. The log
   warns when one book mixes MinerU versions. The local hybrid engine and an offload server are one
-  pass kind. A `.done` of 0.4.3 or earlier (`ok`) is used, with one note for the book. An empty or
-  damaged `.done` is never trusted. An unreadable PDF stops the book before a pass and deletes
-  nothing.
+  pass kind. A `.done` of 0.4.3 or earlier (`ok`) is used, with one note for the book that names
+  those passes. An empty or damaged `.done` is never trusted. An unreadable PDF stops the book
+  before a pass and deletes nothing. An old pass is moved aside, not deleted: pdf2wiki removes it
+  only after the new pass writes `.done`, and puts it back if the new pass fails. A missing MinerU
+  fails the book only when a pass must run. The recorded server keeps only its scheme, host and
+  port.
 - **The cloud merge runs the coverage gate (#150).** `--cloud-model merge` did not check that each
   page with real text produced a block. A page that the cloud pipeline pass dropped was lost with no
   message. Now the merge stops with `FAILED coverage`, as the local merge does. The gate runs before

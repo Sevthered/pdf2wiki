@@ -179,9 +179,10 @@ def run_batch(
         t0 = time.time()
 
         timeout = cfg.remote.convert_timeout if remote else cfg.convert.timeout
-        # convert/fetch must NOT propagate: a TimeoutExpired (SSHExecutor subprocess) or a
-        # FileNotFoundError (resolve_binary) here would abort the whole batch, violating the
-        # documented "one book's failure does not abort the batch." Mark failed + continue.
+        # convert/fetch must NOT propagate: a TimeoutExpired (SSHExecutor subprocess) or any other
+        # exception here would abort the whole batch, violating the documented "one book's
+        # failure does not abort the batch." Mark failed + continue. (A missing MinerU is no
+        # longer one of them: convert_book reports it only when a pass must run.)
         try:
             if isinstance(ex, LocalExecutor):
                 # the batch config (an explicit --config, CLI overrides) must reach convert_book;

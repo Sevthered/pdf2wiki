@@ -18,8 +18,10 @@ Fidelity rules learned from real books:
 """
 
 import ast
+import contextlib
 import difflib
 import glob
+import hashlib
 import itertools
 import json
 import os
@@ -28,8 +30,12 @@ import shutil
 import signal
 import subprocess
 import textwrap
+import threading
 from collections import Counter, defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 from .. import bookmeta
 from ..slug import check_slug
@@ -185,6 +191,7 @@ class UnsupportedMinerU(RuntimeError):
 # (path, mtime) -> (major, minor), or None when the binary gave no version. The mtime makes a
 # reinstall in the same venv count as a new binary.
 _VERSIONS: dict[tuple[str, int], tuple[int, int] | None] = {}
+_VERSION_LINES: dict[tuple[str, int], str] = {}  # the `mineru --version` line, for the pass marker
 
 
 def _probe_key(mineru_bin: str) -> tuple[str, int]:
@@ -212,13 +219,279 @@ def require_supported_mineru(mineru_bin: str, env: dict[str, str], clean_cwd: st
                 cwd=clean_cwd,
                 check=False,
             )
-            _VERSIONS[key] = mineru_cli.parse_version(f"{r.stdout}\n{r.stderr}")
+            found = mineru_cli.read_version(f"{r.stdout}\n{r.stderr}")
+            _VERSIONS[key] = found[0] if found else None
+            if found:
+                _VERSION_LINES[key] = found[1]
         except (OSError, subprocess.TimeoutExpired):
             _VERSIONS[key] = None
     v = _VERSIONS[key]
     why = mineru_cli.unsupported(v) if v else None
     if why:
         raise UnsupportedMinerU(f"{mineru_bin}: {why}. Install: {mineru_cli.fix(None)}", why)
+
+
+def sha256_file(path: str) -> str:
+    """The SHA-256 of a file, read in 1 MiB parts."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for part in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(part)
+    return h.hexdigest()
+
+
+@dataclass
+class PassCache:
+    """The cache state of one book's MinerU passes (#145).
+
+    A pass is reused only when its `.done` key is the same as the key of this run: the PDF hash,
+    the pass kind, the pass arguments and the pages. pdf2wiki's version and merge code are NOT in
+    the key, so a merge-only run after a code change reuses every pass. The MinerU version is
+    recorded but never compared, so a cached pass needs no MinerU. `legacy` collects the passes
+    reused from a `.done` of pdf2wiki 0.4.3 or earlier, and `versions` the MinerU versions that
+    made the passes of this book.
+    """
+
+    pdf_sha256: str | None
+    legacy: list[str] = field(default_factory=list)
+    versions: set[str] = field(default_factory=set)
+
+    @classmethod
+    def for_pdf(cls, pdf: str) -> "PassCache":
+        """A cache for `pdf`. A PDF that cannot be read gets no hash: then a cached pass is reused
+        unchecked and never deleted, because a wrong path must not cost a GPU pass."""
+        try:
+            return cls(sha256_file(pdf))
+        except OSError:
+            return cls(None)
+
+    def notes(self) -> list[str]:
+        out = []
+        if self.legacy:
+            names = ", ".join(os.path.basename(p) for p in self.legacy[:10])
+            more = f" and {len(self.legacy) - 10} more" if len(self.legacy) > 10 else ""
+            out.append(
+                f"note: {len(self.legacy)} cached pass(es) come from pdf2wiki 0.4.3 or earlier and "
+                f"have no key ({names}{more}). pdf2wiki cannot check that they are from this PDF "
+                "and these settings, so a new edition under the same name is not detected. Delete "
+                "a pass folder to make it run again."
+            )
+        if len(self.versions) > 1:
+            out.append(
+                "warning: this book mixes passes from more than one MinerU version: "
+                + "; ".join(sorted(self.versions))
+                + ". Delete the older pass folders to make them run again."
+            )
+        return out
+
+
+_PASS_KEY = ("pdf_sha256", "pass", "args", "pages")
+
+
+def _pass_key(
+    pdf_sha256: str | None, backend: str, extra: list[str], a: int, b: int
+) -> dict[str, Any]:
+    """The fields that decide whether a cached pass is reused. The local hybrid engine and an
+    offload server run the same VLM, so they are one kind, and the server URL is not in it."""
+    args: list[str] = []
+    it = iter(extra)
+    for arg in it:
+        if arg == "-u":  # hybrid-http-client server URL: a deployment detail, recorded only
+            next(it, None)
+            continue
+        args.append(arg)
+    # D3: only these two run the same VLM; any other backend is its own kind
+    kind = "hybrid" if backend in ("hybrid-engine", "hybrid-http-client") else backend
+    return {"pdf_sha256": pdf_sha256, "pass": kind, "args": args, "pages": [a, b]}
+
+
+def _read_pass_marker(path: str) -> str | dict[str, Any] | None:
+    """`"legacy"` for the exact `ok` of pdf2wiki 0.4.3 and earlier, the marker for a valid key,
+    else None. None is never trusted: an empty file (a crash between open and write), a damaged
+    file or an unreadable one."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if text.strip() == "ok":
+        return "legacy"
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("cache") != 2:
+        return None
+    if not all(k in data for k in _PASS_KEY):
+        return None
+    if not isinstance(data.get("recorded", {}), dict):  # damaged: never trusted, never a crash
+        return None
+    return data
+
+
+def _version_number(line: str) -> str:
+    """`3.4` from a `mineru --version` line: major.minor, so two formats of one install (with or
+    without the patch number) compare equal, and the mixed-version warning is not raised falsely."""
+    m = re.search(r"(\d+)\.(\d+)", line)
+    return f"{m.group(1)}.{m.group(2)}" if m else ""
+
+
+def _server_origin(url: str) -> str:
+    """scheme://host:port of a server URL: no user, password, path or query in a .done file."""
+    try:
+        return _origin(url)
+    except ValueError:  # a URL that cannot be parsed (an unclosed IPv6 bracket): record nothing
+        return ""
+
+
+def _origin(url: str) -> str:
+    u = urlparse(url)
+    if not u.netloc:  # `localhost:30000` with no scheme: urlparse reads the host as the scheme
+        u = urlparse("//" + url)
+    host = u.hostname or ""
+    if ":" in host:  # IPv6: keep the brackets, or the port cannot be told from the address
+        host = f"[{host}]"
+    try:
+        port = u.port
+    except ValueError:  # a port that is not a number: record the host only, never fail the pass
+        port = None
+    prefix = f"{u.scheme}://" if u.scheme else ""
+    return prefix + host + (f":{port}" if port else "")
+
+
+def _remove_path(path: str) -> None:
+    if os.path.islink(path) or os.path.isfile(path):
+        os.unlink(path)
+    elif os.path.isdir(path):
+        shutil.rmtree(path)
+
+
+class _Stopped(BaseException):
+    """SIGTERM or SIGHUP while a pass runs (the remote `timeout`, a lost ssh session)."""
+
+
+@contextlib.contextmanager
+def _signals_raise() -> Any:
+    """While a pass runs, turn SIGTERM and SIGHUP into an exception. Without it, Python ends at
+    once and MinerU (in its own session) keeps the GPU and keeps writing. With it, the handler
+    around the wait kills MinerU's process group first. Only the main thread can set handlers."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(signum: int, _frame: Any) -> None:
+        raise _Stopped(f"signal {signum}")
+
+    sigs = [s for s in (signal.SIGTERM, getattr(signal, "SIGHUP", None)) if s is not None]
+    # a signal that is ignored stays ignored: `nohup` sets SIGHUP to SIG_IGN so that a conversion
+    # survives a lost ssh session, and a lost session must not kill hours of GPU work
+    sigs = [s for s in sigs if signal.getsignal(s) is not signal.SIG_IGN]
+    old = {s: signal.signal(s, stop) for s in sigs}
+    try:
+        yield
+    finally:
+        for s, h in old.items():
+            # None: a handler that was not set from Python; the default is the closest restore
+            signal.signal(s, signal.SIG_DFL if h is None else h)
+
+
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+    """SIGKILL MinerU's whole process group (its vllm/torch workers too) and reap it."""
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.wait()
+
+
+def _changed(marker: dict[str, Any], key: dict[str, Any], cache: PassCache) -> list[str]:
+    """The key fields that differ. With no PDF hash (the PDF cannot be read), the PDF is not
+    compared: it cannot be, and the caller must then never replace the pass."""
+    changed = [k for k in _PASS_KEY if marker.get(k) != key[k]]
+    if cache.pdf_sha256 is None:
+        changed = [k for k in changed if k != "pdf_sha256"]
+    return changed
+
+
+def _content_lists(folder: str) -> list[str]:
+    # escaped: a `[` in a real path (`~/books [2026]`) is not a glob class
+    return glob.glob(os.path.join(glob.escape(folder), "*", "*", "*content_list.json"))
+
+
+def _cached(
+    outdir: str,
+    key: dict[str, Any],
+    cache: PassCache,
+    pdf: str,
+    tag: str,
+    say: Callable[[str], None],
+) -> bool:
+    """True if the pass in `outdir` can be reused for `key` (#145). Says why it cannot."""
+    done = f"{outdir}/.done"
+    if not os.path.exists(done):
+        return False
+    if not _content_lists(outdir):
+        say(f"  [{tag}] .done has no content list: running the pass again")
+        return False
+    marker = _read_pass_marker(done)
+    if marker == "legacy":  # pdf2wiki 0.4.3 and earlier: no key to compare (D2)
+        cache.legacy.append(outdir)
+        return True
+    if not isinstance(marker, dict):
+        say(f"  [{tag}] .done is not valid: running the pass again")
+        return False
+    changed = _changed(marker, key, cache)
+    if not changed:
+        version = (marker.get("recorded") or {}).get("mineru")
+        if isinstance(version, str) and version:
+            cache.versions.add(version)
+        return True
+    if cache.pdf_sha256 is None:  # never run (and so never replace) a paid pass blind
+        raise PassFailed(
+            f"FAILED pass [{tag}]: cannot read PDF '{pdf}' to run the pass again "
+            f"({', '.join(changed)} changed); the cached pass in {outdir} is kept"
+        )
+    say(f"  [{tag}] {', '.join(changed)} changed since the cached pass: running it again")
+    return False
+
+
+def _swap_in(new: str, outdir: str, tag: str) -> None:
+    """Replace the pass in `outdir` with the complete pass in `new`. The old pass goes only now."""
+    try:
+        if os.path.lexists(outdir):
+            _remove_path(outdir)
+        os.rename(new, outdir)
+    except OSError as e:
+        raise PassFailed(
+            f"FAILED pass [{tag}]: the new pass is complete in {new} but cannot replace {outdir}: "
+            f"{e}. The next run uses it."
+        ) from e
+    if os.path.exists(f"{new}.log"):  # the new pass's log replaces the old one only now
+        with contextlib.suppress(OSError):  # the pass is in place: a log move never fails it
+            os.replace(f"{new}.log", f"{outdir}.log")
+
+
+def _adopt_finished_new(
+    outdir: str, new: str, key: dict[str, Any], cache: PassCache, tag: str
+) -> None:
+    """A run killed after its new pass wrote .done, but before the swap, left a complete pass in
+    `new`. Use it if its key is this run's key. Anything else in `new` is cleared before a run."""
+    if cache.pdf_sha256 is None:  # the PDF cannot be read: never replace a cached pass blind
+        return
+    marker = _read_pass_marker(f"{new}/.done")
+    if isinstance(marker, dict) and _content_lists(new) and not _changed(marker, key, cache):
+        _swap_in(new, outdir, tag)
+
+
+def _load_pass(outdir: str, a: int) -> tuple[list[dict[str, Any]], str]:
+    path = sorted(_content_lists(outdir))[0]
+    imgdir = os.path.dirname(path)
+    with open(path, encoding="utf-8") as f:
+        blocks: list[dict[str, Any]] = json.load(f)
+    for blk in blocks:  # 0-based within run -> absolute page
+        blk["abs_page"] = int(blk.get("page_idx", 0)) + a
+        blk["_imgdir"] = imgdir  # per-pass images dir (pipeline is chunked -> dirs differ)
+    return blocks, imgdir
 
 
 def run_mineru(
@@ -233,46 +506,78 @@ def run_mineru(
     env: dict[str, str],
     label: str = "",
     timeout: int | None = None,
+    cache: PassCache | None = None,
+    say: Callable[[str], None] = print,
 ) -> tuple[list[dict[str, Any]], str]:
     """Run a MinerU pass (cached). Returns (content_list, images_dir) with page_idx made ABSOLUTE.
 
-    Cache is guarded by a `.done` sentinel written only after the subprocess exits 0 AND a
-    content_list.json exists — so a pass that crashed mid-write is NEVER reused as complete
-    (safe resume). On failure: report the exact pass + pages + log path, then abort (hard-stop);
-    already-completed passes stay cached, so a fixed re-run resumes past them.
-    MinerU stderr is never suppressed — it goes to the per-pass log file.
+    A cached pass is reused only when its `.done` key matches this run (#145): see PassCache.
+    Otherwise the new pass is built in `<outdir>.new`, and the old pass in `outdir` is not touched
+    until the new one is complete: then the two are swapped. So a missing MinerU, a dead offload
+    server, a crash, a kill or Ctrl-C never costs a cached GPU pass. A failed pass leaves its
+    output in `<outdir>.new` to read, and the next run clears it. `cache` holds the book's PDF
+    hash; a direct caller without one gets it here. `say` gets each line for the convert log.
+    An empty `mineru_bin` means that no MinerU was found: a cached pass still works.
+
+    `.done` is written only after the subprocess exits 0 AND a content_list.json exists — so a
+    pass that crashed mid-write is NEVER reused as complete (safe resume). On failure: report the
+    exact pass + pages + log path, then abort (hard-stop); completed passes stay cached, so a fixed
+    re-run resumes past them. MinerU stderr is never suppressed — it goes to the per-pass log.
     """
     tag = label or backend
-    done = f"{outdir}/.done"
-    cl = glob.glob(f"{outdir}/*/*/*content_list.json")
-    if not (os.path.exists(done) and cl):
-        require_supported_mineru(mineru_bin, env, clean_cwd)
-        os.makedirs(outdir, exist_ok=True)
-        # MinerU runs with cwd=clean_cwd (stdlib-shadow-safe), NOT pdf2wiki's cwd — so any relative path
-        # handed to it resolves against the wrong directory and its output lands where our glob can't see
-        # it (remote mode passes a home-relative --out). Absolutize the paths MinerU receives; abspath is
-        # idempotent for already-absolute (local) paths. See
-        # docs/decisions/0005-remote-mode-path-and-connection-hardening.md.
-        cmd = [
-            mineru_bin,
-            "-p",
-            os.path.abspath(pdf),
-            "-o",
-            os.path.abspath(outdir),
-            "-b",
-            backend,
-            "-s",
-            str(a),
-            "-e",
-            str(b),
-            *extra,
-        ]
-        print("  run:", " ".join(cmd[3:]))
-        with open(f"{outdir}.log", "w", encoding="utf-8") as log:
-            # start_new_session=True puts MinerU in its own process group so a timeout can SIGKILL the
-            # WHOLE group. MinerU spawns vllm/torch workers; a bare child-kill would orphan them and an
-            # orphaned worker pins GPU VRAM, so the resumed pass OOMs (Timeouts-Pattern [!warning]: a
-            # timeout must kill the underlying work, not just the wrapper).
+    cache = cache if cache is not None else PassCache.for_pdf(pdf)
+    key = _pass_key(cache.pdf_sha256, backend, extra, a, b)
+    new = f"{outdir}.new"
+    _adopt_finished_new(outdir, new, key, cache, tag)
+    if _cached(outdir, key, cache, pdf, tag, say):
+        for leftover in (new, f"{new}.log"):  # a failed pass's output and log: not needed now
+            if os.path.lexists(leftover):
+                with contextlib.suppress(OSError):
+                    _remove_path(leftover)
+        return _load_pass(outdir, a)
+    if not mineru_bin:
+        raise PassFailed(
+            f"FAILED pass [{tag}] pages {a}-{b}: the pass must run, but the mineru CLI is not found "
+            f"on PATH and [mineru].binary is not set. Install: {mineru_cli.fix(None)}, or set "
+            "[mineru].binary in pdf2wiki.toml"
+        )
+    require_supported_mineru(mineru_bin, env, clean_cwd)
+    probe = _probe_key(mineru_bin)  # the version this pass runs with, read before it runs
+    try:
+        if os.path.lexists(new):  # what a stopped or failed pass left: never read, so cleared
+            _remove_path(new)
+        os.makedirs(new)
+    except OSError as e:
+        raise PassFailed(f"FAILED pass [{tag}]: cannot prepare {new}: {e}") from e
+    # MinerU runs with cwd=clean_cwd (stdlib-shadow-safe), NOT pdf2wiki's cwd — so any relative path
+    # handed to it resolves against the wrong directory and its output lands where our glob can't see
+    # it (remote mode passes a home-relative --out). Absolutize the paths MinerU receives; abspath is
+    # idempotent for already-absolute (local) paths. See
+    # docs/decisions/0005-remote-mode-path-and-connection-hardening.md.
+    cmd = [
+        mineru_bin,
+        "-p",
+        os.path.abspath(pdf),
+        "-o",
+        os.path.abspath(new),
+        "-b",
+        backend,
+        "-s",
+        str(a),
+        "-e",
+        str(b),
+        *extra,
+    ]
+    say("  run: " + " ".join(cmd[3:]))
+    log_path = f"{new}.log"  # beside the new pass: the cached pass keeps its own log until the swap
+    with open(log_path, "w", encoding="utf-8") as log, _signals_raise():
+        # start_new_session=True puts MinerU in its own process group so a timeout can SIGKILL the
+        # WHOLE group. MinerU spawns vllm/torch workers; a bare child-kill would orphan them and an
+        # orphaned worker pins GPU VRAM, so the resumed pass OOMs (Timeouts-Pattern [!warning]: a
+        # timeout must kill the underlying work, not just the wrapper). The signal handlers are in
+        # place before Popen, so no SIGTERM or SIGHUP can leave MinerU running.
+        proc: subprocess.Popen[bytes] | None = None
+        try:
             proc = subprocess.Popen(  # noqa: S603 - list-form argv, no shell; cmd is built internally, not user text
                 cmd,
                 env=env,
@@ -281,48 +586,51 @@ def run_mineru(
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
-            try:
-                rc = proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired as e:
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-                proc.wait()
-                raise PassFailed(
-                    f"FAILED pass [{tag}] pages {a}-{b}: timed out after {timeout}s (process group killed). "
-                    f"log: {outdir}.log — completed passes are cached; re-run to resume from here."
-                ) from e
-            if rc != 0:
-                # click exits on the first unknown option, so the head of the log holds the error
-                with open(f"{outdir}.log", encoding="utf-8", errors="replace") as f:
-                    if mineru_cli.NO_3X_CLI in f.read(64 * 1024):
-                        why = "it rejects the MinerU 3.x options (MinerU 4 has another CLI)"
-                        raise UnsupportedMinerU(
-                            f"FAILED pass [{tag}]: {mineru_bin}: {why}. log: {outdir}.log. "
-                            f"Install: {mineru_cli.fix(None)}",
-                            why,
-                        )
-                raise PassFailed(
-                    f"FAILED pass [{tag}] pages {a}-{b} (exit {rc}). log: {outdir}.log — "
-                    f"completed passes are cached; fix root cause and re-run to resume from here."
-                )
-        cl = glob.glob(f"{outdir}/*/*/*content_list.json")
-        if not cl:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            if proc is not None:
+                _kill_group(proc)
             raise PassFailed(
-                f"FAILED pass [{tag}] pages {a}-{b}: exited 0 but produced no content_list.json. "
-                f"log: {outdir}.log"
+                f"FAILED pass [{tag}] pages {a}-{b}: timed out after {timeout}s (process group killed). "
+                f"log: {log_path} — completed passes are cached; re-run to resume from here."
+            ) from e
+        except BaseException:
+            # Ctrl-C, SIGTERM and SIGHUP reach only pdf2wiki: MinerU has its own session. Stop it,
+            # or it keeps the GPU and keeps writing.
+            if proc is not None:
+                _kill_group(proc)
+            raise
+        if rc != 0:
+            # click exits on the first unknown option, so the head of the log holds the error
+            with open(log_path, encoding="utf-8", errors="replace") as f:
+                if mineru_cli.NO_3X_CLI in f.read(64 * 1024):
+                    why = "it rejects the MinerU 3.x options (MinerU 4 has another CLI)"
+                    raise UnsupportedMinerU(
+                        f"FAILED pass [{tag}]: {mineru_bin}: {why}. log: {log_path}. "
+                        f"Install: {mineru_cli.fix(None)}",
+                        why,
+                    )
+            raise PassFailed(
+                f"FAILED pass [{tag}] pages {a}-{b} (exit {rc}). log: {log_path}, output: "
+                f"{new} — completed passes are cached; fix root cause and re-run to resume from here."
             )
-        with open(done, "w", encoding="utf-8") as f:
-            f.write("ok\n")  # mark complete only now — guards partial-write reuse
-    path = sorted(cl)[0]
-    imgdir = os.path.dirname(path)
-    with open(path, encoding="utf-8") as f:
-        blocks: list[dict[str, Any]] = json.load(f)
-    for blk in blocks:  # 0-based within run -> absolute page
-        blk["abs_page"] = int(blk.get("page_idx", 0)) + a
-        blk["_imgdir"] = imgdir  # per-pass images dir (pipeline is chunked -> dirs differ)
-    return blocks, imgdir
+    if not _content_lists(new):
+        raise PassFailed(
+            f"FAILED pass [{tag}] pages {a}-{b}: exited 0 but produced no content_list.json. "
+            f"log: {log_path}, output: {new}"
+        )
+    version = _version_number(_VERSION_LINES.get(probe, ""))
+    if version:
+        cache.versions.add(version)
+    recorded: dict[str, str] = {"mineru": version, "backend": backend}
+    if "-u" in extra and extra.index("-u") + 1 < len(extra):
+        recorded["server"] = _server_origin(extra[extra.index("-u") + 1])
+    with open(f"{new}/.done", "w", encoding="utf-8") as f:
+        # mark complete only now — guards partial-write reuse. The key decides reuse (#145)
+        json.dump({"cache": 2, **key, "recorded": recorded}, f, indent=1)
+        f.write("\n")
+    _swap_in(new, outdir, tag)
+    return _load_pass(outdir, a)
 
 
 def run_pipeline_chunks(
@@ -335,10 +643,15 @@ def run_pipeline_chunks(
     env: dict[str, str],
     seg: int = 40,
     timeout: int | None = None,
+    cache: PassCache | None = None,
+    say: Callable[[str], None] = print,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Pipeline skeleton over [start,end] in fixed segments. A crash loses only the current
     segment; completed segments stay cached (.done) and resume on re-run. Blocks carry their own
     absolute page + images dir (set in run_mineru), so concatenation is order-independent."""
+    cache = (
+        cache if cache is not None else PassCache.for_pdf(pdf)
+    )  # hash the PDF once, not per segment
     base: list[dict[str, Any]] = []
     first_img: str | None = None
     a = start
@@ -356,6 +669,8 @@ def run_pipeline_chunks(
             env,
             label=f"pipeline {a}-{b}",
             timeout=timeout,
+            cache=cache,
+            say=say,
         )
         base += blk
         first_img = first_img or img
@@ -911,10 +1226,31 @@ def convert_book(
         print(msg)
         lines.append(str(msg))
 
+    cache: PassCache | None = None
+    mineru_bin = ""
+
+    said_notes = False
+
+    def say_notes() -> None:  # old passes, mixed MinerU versions: also when a pass failed, once
+        nonlocal said_notes
+        if cache and not said_notes:
+            said_notes = True
+            for note in cache.notes():
+                say(note)
+
     try:
-        mineru_bin = cfg.mineru.resolve_binary()
+        try:
+            mineru_bin = cfg.mineru.resolve_binary()
+        except FileNotFoundError:
+            mineru_bin = ""  # a cached pass needs no MinerU; a pass that must run says so
         env = _mineru_env()
         clean_cwd = _clean_cwd(cfg.convert.workdir)
+        # the key of every pass of this book (#145): hashed once, before the PDF is opened, so an
+        # unreadable PDF stops the book here with its reason and no cached pass is touched
+        try:
+            cache = PassCache(sha256_file(pdf_path))
+        except OSError as e:
+            raise PassFailed(f"cannot read PDF '{pdf_path}': {e}") from e
         start = start or 0
         if end is None:
             with pymupdf.open(pdf_path) as doc:
@@ -934,6 +1270,8 @@ def convert_book(
             env,
             seg=cfg.convert.seg,
             timeout=timeout,
+            cache=cache,
+            say=say,
         )
         total = end - start + 1
 
@@ -985,9 +1323,11 @@ def convert_book(
                     env,
                     label=f"hybrid {ra}-{rb}",
                     timeout=timeout,
+                    cache=cache,
+                    say=say,
                 )
             except PassFailed as e:
-                if not hy_url:
+                if not hy_url or not mineru_bin:  # no MinerU at all is not a server problem
                     raise
                 # Fail fast, loud: never fall back to local hybrid (assumes the GPU we offloaded
                 # away) or pipeline-only (loses tables/diagrams/Mermaid). Cached passes resume.
@@ -998,6 +1338,7 @@ def convert_book(
                     f"are cached and resume."
                 ) from e
             hybrid += hb  # only table/mermaid/latex/chart/code-indent used
+        say_notes()  # old passes with no key, mixed MinerU versions (#145)
 
         wm = detect_watermarks(base, total)
         if wm:
@@ -1020,10 +1361,16 @@ def convert_book(
         say(f"final types: {dict(Counter(b['type'] for b in final))}")
         say(f"wrote {work}/{slug}.md ({len(md)} chars)")
         return True, "\n".join(lines)
+    except _Stopped as e:  # SIGTERM or SIGHUP during a pass: say so, then stop the process
+        say_notes()
+        say(f"FAILED: stopped by {e} during a MinerU pass (MinerU was stopped too)")
+        raise
     except UnsupportedMinerU as e:
+        say_notes()
         fix = mineru_cli.fix(bool(cfg.mineru.hybrid_server_url))
         say(f"FAILED: {mineru_bin}: {e.why}. Install: {fix}")
         return False, "\n".join(lines)
     except (PassFailed, CoverageError, FileNotFoundError) as e:
+        say_notes()
         say(f"FAILED: {e}")
         return False, "\n".join(lines)

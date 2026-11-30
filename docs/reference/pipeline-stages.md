@@ -33,8 +33,16 @@ Artifacts under `<out_root>/<slug>/`:
 | `base_<a>_<b>/`, `hy_<a>_<b>/` | Per-pass MinerU output dirs, each with a `.log` and a `.done` cache sentinel. |
 
 The `.done` sentinels make convert resumable: a completed pass is reused, so a fixed re-run continues
-past it instead of a restart. See [output layout](output-layout.md) for the full tree and the
-code-verify markers.
+past it instead of a restart. Each `.done` holds a key: the SHA-256 of the PDF, the pass kind
+(`pipeline` or `hybrid`), the pass arguments and the pages. A pass is reused only when the key is the
+same, and otherwise it runs again. The MinerU version, the backend and the server are recorded in
+`.done` but not compared, so a cached pass needs no MinerU.
+
+A pass that runs again is built in `<pass>.new`. The old pass stays until the new pass is complete,
+and a failed pass leaves its output in `<pass>.new` until the next run. A `.done` from pdf2wiki 0.4.3
+or earlier holds only `ok`. Such a pass is used, and the log gives one
+note for the book. See [output layout](output-layout.md) for the full tree and the code-verify
+markers.
 
 ## Stage 2 — phase5 (`pdf2wiki phase5`)
 

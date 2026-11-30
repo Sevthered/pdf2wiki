@@ -28,6 +28,16 @@ All notable changes to this project are documented here. The format is based on
     It follows the cross-reference links of `phase5 --links` and `pdf2wiki link` (0.4.0 and later).
   - The llm-wiki documents no longer give the old reading order that starts at `hot.md`. The
     reference no longer gives "allowed tools" that the skills do not set.
+- **Documentation.** The documents now agree with the code.
+  - The CLI reference gives `pdf2wiki qa flags`. The QA how-to uses it as step 5.
+  - The configuration reference gives six keys that the loader always read: `fetch_timeout`,
+    `reap_grace` and `max_consec_fail` in `[remote]`, and `retries`, `retry_base_delay` and
+    `poll_max_transient` in `[mineru_cloud]`.
+  - The documentation index links the architecture decision records and the security assurance
+    case.
+  - The `--help` text of `pdf2wiki qa flags` gives the two flags: `diverged` and `indent`.
+  - The how-to guides, the tutorial, the reference and the index of the llm-wiki documents now follow
+    ASD-STE100. They have 0 violations, as the other documents in that scope.
 
 ## [0.4.3] - 2026-11-13
 

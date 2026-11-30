@@ -44,5 +44,18 @@ page?
 Look especially at code fidelity, table grids, and figure captions. The
 [stats glossary](../reference/output-layout.md#stats-glossary) helps you read the converter's counters.
 
+## 5. Back-check the flagged code blocks
+
+The merge flags a code block when the hybrid tokens are different from the text layer. It also
+flags a block when the tokens agree but the hybrid indent fails a Python `ast` check. To list them:
+
+```bash
+pdf2wiki qa flags ~/pdf2wiki/qa/my-book/out/my-book_sample/blocks.json
+```
+
+Each `pN` in the output is the 1-based page of the sample PDF. Thus `p1` is `pages/s00_orig….png`.
+Give more than one `blocks.json` to rank the books by their number of flagged blocks. See
+[`qa flags`](../reference/cli.md#qa-flags).
+
 > **Triage a directory of PDFs first?** Use `pdf2wiki scan <dir>` to print title/year guesses as JSON
 > before you decide what to convert.

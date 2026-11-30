@@ -84,6 +84,9 @@ Experimental — SSH-driven remote conversion. See [configure a remote GPU host]
 | `workdir` | string | `"~/pdf2wiki-remote"` | Remote working directory (holds `logs/`). |
 | `connect_timeout` | int (s) | `8` | SSH connect timeout for the one-time connectivity check. |
 | `convert_timeout` | int (s) | `7200` | Timeout for a remote conversion. |
+| `fetch_timeout` | int (s) | `600` | Timeout for each `scp` pull of the `.md` and `images/` of a converted book. The pull of `blocks.json` and `book.json` uses this value, but 120 s at most. |
+| `reap_grace` | int (s) | `120` | Extra local wait after `convert_timeout`. The remote `timeout` stops the conversion first, so no job stays on the GPU. |
+| `max_consec_fail` | int | `3` | The number of book failures in sequence before `batch --remote` checks the SSH host again. If the check fails, the batch stops. A local batch never stops this way, because the local check always passes. |
 
 ## `[mineru_cloud]`
 
@@ -101,6 +104,9 @@ cannot send offsite.** See [convert in the cloud](../how-to/convert-in-the-cloud
 | `extra_formats` | list | `[]` | Extra output formats to request, e.g. `["latex"]` for formula-heavy books. |
 | `poll_timeout` | int (s) | `1800` | How long pdf2wiki waits for a cloud task before it stops and reports a timeout. |
 | `max_pages` | int | `200` | Per-file page cap (mineru.net Precision limit). Larger PDFs fail fast rather than truncate. |
+| `retries` | int | `3` | Attempts for each submit, upload and download call. Only a temporary error starts a new attempt. |
+| `retry_base_delay` | float (s) | `2.0` | Base of the exponential backoff between attempts. The delay is random up to the backoff value, and 30 s at most. |
+| `poll_max_transient` | int | `5` | Temporary poll errors in sequence that pdf2wiki accepts. At the next error, pdf2wiki stops the wait and reports the error. It does not cancel the task on mineru.net. The wait after poll error *n* is `min(30, 6 × n)` s, not `retry_base_delay`. A successful poll sets the count to zero. |
 
 ## `[output]`
 

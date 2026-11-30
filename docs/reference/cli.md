@@ -230,6 +230,37 @@ pdf2wiki qa review <qa_dir> <name> [--blocks PATH]
 
 Writes `<qa_dir>/review.txt`.
 
+## `qa flags`
+
+Report the code blocks that the merge flagged in one or more converted books. These blocks are the
+most useful pages to back-check. The command reads `blocks.json` only and changes no file.
+
+```
+pdf2wiki qa flags <blocks.json> [<blocks.json> ...]
+```
+
+| Argument | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `blocks` | yes | — | One or more `blocks.json` paths of converted books. |
+
+The merge sets two flags on a code block:
+
+- **`diverged`:** the hybrid code is different from the text layer. The output keeps the pipeline
+  tokens.
+- **`indent`:** the tokens agree, but the hybrid indent fails a Python `ast` check.
+
+The command prints one row for each book, with the most flagged book first. The columns are
+`flagged`, `diverged`, `indent`, `code` (all code blocks) and `book`. The book name is the name of
+the folder that holds `blocks.json`.
+
+For one book, the command also lists each flagged block with its page, its language, its flag and
+its first line. The page is the 1-based page of the PDF that was converted. For a `qa sample` run,
+page `p1` is the sample page `s00`. The file name of the PNG and `mapping.json` give the original
+page.
+
+The exit code is `0`. A path that pdf2wiki cannot read, or a `blocks.json` that is not valid JSON,
+stops the command with a Python traceback and exit code `1`.
+
 ## `doctor`
 
 Check this machine and the remote host. The command is read-only and has no `--apply` flag.

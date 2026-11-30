@@ -1,8 +1,8 @@
 # Configure the vault location
 
-The plugin never hardcodes a vault path. All three assets — `knowledge-query`, `knowledge-review`, and
-`knowledge-researcher` — resolve the vault root the same way, in the same order, and stop at the first
-one that is set.
+The plugin never hardcodes a vault path. Three assets read the vault: `knowledge-query`,
+`knowledge-review` and `knowledge-researcher`. Each one finds the vault root in the same order, and
+uses the first location that is set.
 
 ## Resolution order
 

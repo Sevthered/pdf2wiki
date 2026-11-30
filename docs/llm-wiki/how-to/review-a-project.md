@@ -21,20 +21,21 @@ You need a [configured vault location](configure-vault-location.md) and the plug
 
 The skill runs in phases and tells you the detected scope before it does the expensive work:
 
-1. **Detect** — reads the vault's real coverage (`wiki/domains/`), inventories your project, and maps
-   your files to the domains the vault actually covers. Domains with no signal, or no vault coverage,
-   are skipped.
-2. **Checklist** — for each detected domain, a `knowledge-researcher` agent extracts a concrete review
-   checklist from the vault pages (must-haves, common mistakes, anti-patterns), each item tied to a
+1. **Detect** — reads the vault's real coverage (`wiki/domains/`) and makes a list of your project
+   files. It then maps your files to the domains that the vault covers. It skips a domain with no
+   signal or no vault coverage.
+2. **Checklist** — for each detected domain, a `knowledge-researcher` agent writes a review checklist
+   from the vault pages (must-haves, common mistakes, anti-patterns). Each item cites a
    `[[Page-Name]]`. It starts from the domain page. A domain that gets no checklist item gets no
    reviewer, and the report lists it as not covered.
 3. **Review** — parallel read-only agents compare your code against each checklist item.
-4. **Verify and rank** — findings without both a `file:line` and a `[[Page-Name]]` are dropped;
-   outdated-practice findings are filtered against the book's era (the `year` field). The results
-   are deduped and severity-ranked.
+4. **Verify and rank** — the skill drops a finding that has no `file:line` or no `[[Page-Name]]`.
+   It drops a finding that shows only an outdated practice for the era of the book (the `year`
+   field). It keeps the finding if the principle is still correct. If it is not sure, it checks
+   current official docs. Then it removes duplicates and ranks the results by severity.
 
-Because coverage is discovered per vault, the checklists are only as broad as your vault — a project
-area the vault doesn't cover is reported as *not covered*, not silently passed.
+The skill finds the coverage of each vault, so the checklists are only as broad as your vault. The
+report shows a project area that the vault does not cover as *not covered*. It does not pass it.
 
 ## Read the report
 
@@ -66,14 +67,15 @@ Respect the trust markers a finding may carry — a finding based on a `[!warnin
 
 ## Go deeper
 
-Say "thorough" or "deep" and the skill adds a second adversarial pass — one agent per 🔴/🟠 finding
-tries to refute it against both the code and the vault page before it ships.
+Say "thorough" or "deep" to add a second, adversarial pass. In this pass, one agent for each 🔴/🟠
+finding tries to prove it wrong against the code and the vault page. A finding that fails the check
+does not go into the report.
 
 ## After the report
 
-The skill stops at reporting. Ask afterward if you want fixes applied. If your project has its own
-`wiki/` (with an `index.md`), it offers to save the report under `wiki/meta/`; otherwise it offers a
-plain file at the project root or scratchpad.
+The skill stops at reporting. Ask afterward if you want fixes applied. Your project can have its own
+`wiki/` with an `index.md`. Then the skill offers to save the report under `wiki/meta/`. If not, it
+offers a plain file at the project root or scratchpad.
 
 ## Related
 

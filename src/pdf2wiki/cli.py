@@ -19,7 +19,7 @@ import tempfile
 from typing import Any, TextIO, cast
 
 from . import __version__
-from .config import LINK_STYLES, Config, ConfigError, load_config
+from .config import LINK_STYLES, Config, ConfigError, load_config_report
 from .executor import InvalidHostError
 from .slug import InvalidSlugError, check_slug
 
@@ -637,10 +637,13 @@ def main(argv: list[str] | None = None) -> int:
         cfg = Config()
     else:
         try:
-            cfg = load_config(a.config)
+            report = load_config_report(a.config, strict=True)
         except ConfigError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
+        cfg = report.config
+        for w in report.warnings:  # an unknown key or section: the run goes on (#152)
+            print(f"warning: {w.path}: {w.message}", file=sys.stderr)
     original = sys.stdout
     guard = _StdoutSurvivesItsReader(original)
     sys.stdout = cast(TextIO, guard)

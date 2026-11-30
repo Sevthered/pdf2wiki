@@ -87,14 +87,21 @@ class Block:
         """Re-emit this block, optionally with a new body and/or first info-string token.
 
         Indent, fence run, and any info-string remainder after the language token are preserved,
-        so `rebuild()` with no arguments returns `raw` byte-for-byte.
+        so `rebuild()` with no arguments returns `raw` byte-for-byte. One exception: a new body
+        with a backtick run at a line start as long as the fence would close the block early
+        (code_unescape can make one from `\\`\\`\\``). Then the fence and the closer get longer (#153).
         """
         info = self.info
         if lang is not None:
             rest = self.info.strip().split(None, 1)
             info = lang + (" " + rest[1] if len(rest) > 1 else "")
         new_body = self.body if body is None else body
-        return f"{self.indent}{self.fence}{info}\n{new_body}{self.closer}"
+        fence, closer = self.fence, self.closer
+        if body is not None:
+            needed = fence_for(new_body)
+            if len(needed) > len(fence):
+                fence, closer = needed, self.indent + needed
+        return f"{self.indent}{fence}{info}\n{new_body}{closer}"
 
 
 def blocks(md: str) -> Iterator[Block]:
@@ -154,6 +161,18 @@ def transform(md: str, fn: Callable[[Block], str | None]) -> str:
         cur = blk.offset + len(blk.raw)
     pieces.append(md[cur:])
     return "".join(pieces)
+
+
+_RUN_AT_LINE_START = re.compile(r"^[ \t]{0,3}(`{3,})", re.M)
+
+
+def fence_for(body: str) -> str:
+    """The backtick fence to wrap `body` in: three backticks, or one more than the longest run of
+    three or more backticks at the start of a body line (up to three spaces in). A shorter fence
+    would let that line close the block early (CommonMark 4.5), and the rest of the body would
+    render as Markdown. A run inside a line, or after four spaces, can never close a block."""
+    runs = [len(m.group(1)) for m in _RUN_AT_LINE_START.finditer(body)]
+    return "`" * max([3] + [n + 1 for n in runs])
 
 
 def code_lines(lines: list[str]) -> set[int]:

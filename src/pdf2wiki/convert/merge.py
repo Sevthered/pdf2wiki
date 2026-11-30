@@ -781,6 +781,37 @@ def normalize_chapters_from_toc(
 # ---------- render ----------
 
 
+def scrub_watermarks(md: str, wm: set[str]) -> str:
+    """Remove each watermark from `md` without changing code (#151).
+
+    In prose, the watermark can be part of a longer line (a caption, merged text), so each one is
+    replaced with a space, as before. A code block is the byte-exact pipeline text, so inside it
+    only a WHOLE line that is a watermark goes: MinerU can pull a page footer into a listing that
+    crosses a page break, and that footer can hold the buyer's name. A watermark inside a longer
+    code line is never changed. The fence lexer is the one phase 5 uses, so the scrub and the
+    later steps agree on where code is.
+    """
+    if not wm:
+        return md
+    from ..phase5.fences import blocks as fence_blocks  # lazy: keep phase 5 off the convert path
+
+    out: list[str] = []
+    pos = 0
+    for blk in fence_blocks(md):
+        prose = md[pos : blk.offset]
+        for w in wm:
+            prose = prose.replace(w, " ")
+        kept = [ln for ln in blk.body.split("\n") if ln.strip() not in wm]
+        body = "\n".join(kept)
+        out += [prose, blk.raw if body == blk.body else blk.rebuild(body=body)]
+        pos = blk.offset + len(blk.raw)
+    tail = md[pos:]
+    for w in wm:
+        tail = tail.replace(w, " ")
+    out.append(tail)
+    return "".join(out)
+
+
 def render(b: Block) -> str:
     t = b.type
     if t == "text":
@@ -798,9 +829,17 @@ def render(b: Block) -> str:
             b.indent_flag
         ):  # tokens matched, but hybrid indentation looks broken (ast-parse failed)
             flag = "<!-- code-verify: hybrid indentation may be broken (failed a Python indent sanity check); verify manually. -->\n"
-        if body.lstrip().startswith("```"):  # MinerU already fenced it (with a language)
-            return flag + body
-        return flag + f"```{b.sub_type}\n{body}\n```"
+        from ..phase5.fences import blocks as fence_blocks  # lazy: keep phase 5 off this path
+        from ..phase5.fences import fence_for
+
+        # MinerU already fenced it (with a language): keep it only if the body is exactly one
+        # closed block. A body that only STARTS with a fence (Markdown about Markdown) is wrapped.
+        if body.lstrip().startswith("```"):
+            found = list(fence_blocks(body.strip()))
+            if len(found) == 1 and found[0].raw == body.strip():
+                return flag + body
+        fence = fence_for(body)  # a body with its own ``` line must not end the block (#153)
+        return flag + f"{fence}{b.sub_type}\n{body}\n{fence}"
     if t == "list":
         return "\n".join("- " + str(x) for x in b.list_items)
     if t == "equation":
@@ -971,8 +1010,7 @@ def convert_book(
             say(f"chapter normalize from ToC: {toc_stats}")
         collect_images(final, work)
         md = "\n\n".join(render(Block.from_dict(b)) for b in final)
-        for w in wm:  # scrub watermark embedded in captions/merged text
-            md = md.replace(w, " ")
+        md = scrub_watermarks(md, wm)  # embedded in captions/merged text; never in code (#151)
         with open(f"{work}/{slug}.md", "w", encoding="utf-8") as f:
             f.write(md)
         with open(f"{work}/blocks.json", "w", encoding="utf-8") as f:

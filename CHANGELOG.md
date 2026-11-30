@@ -84,6 +84,21 @@ All notable changes to this project are documented here. The format is based on
   `chapters/` and the copy into the vault were outside the error handling. A full disk or a
   permission error there stopped the whole batch. Now the book gets the new manifest status
   `place_failed`, and the batch continues.
+- **The watermark scrub never changes code (#151).** After the render, the merge replaced each
+  watermark text with a space in the whole document, code blocks too. A short line that repeats on
+  most pages could then change the byte-exact code. Now the scrub replaces the watermark only in the
+  prose between fenced code blocks. In a code block, it removes only a line that is the whole
+  watermark: MinerU can put a page footer into a listing that crosses a page break. It uses the
+  fence rules of phase 5.
+- **An unknown config key or section gives a warning (#152).** A misspelled key, such as `timout`,
+  changed nothing and said nothing. Now each command prints a `warning:` line that names the file,
+  the section and the key, with the closest known name. A key above every section header gets the
+  name of its section. `doctor` shows it as a warning. A `[[book]]` list of tables is not reported,
+  because a batch books file has that shape.
+- **A code block that holds its own ``` line stays one block (#153).** The render always used a
+  three-backtick fence, so a code body with a ``` line closed the block early. Now the fence is one
+  backtick longer than the longest backtick run at the start of a body line. Phase 5 also makes the
+  fence longer when `code_unescape` restores a ``` line in the body.
 - **The cloud merge runs the coverage gate (#150).** `--cloud-model merge` did not check that each
   page with real text produced a block. A page that the cloud pipeline pass dropped was lost with no
   message. Now the merge stops with `FAILED coverage`, as the local merge does. The gate runs before

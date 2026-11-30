@@ -15,6 +15,7 @@ All values that were once hardcoded for a specific machine live here instead.
 
 from __future__ import annotations
 
+import difflib
 import os
 import shutil
 import tomllib
@@ -144,10 +145,11 @@ class ConfigProblem:
     # "read" (OSError) | "parse" (bad TOML or encoding) | "type" (wrong section or value type)
     # | "value" (right type, a value the key does not take)
     # | "missing" (an explicit --config path that does not exist)
+    # | "unknown" (a section or key that pdf2wiki does not have: a warning, never an error)
     kind: str
     message: str
-    section: str = ""  # kind "type" and "value" only
-    key: str = ""  # kind "type" and "value"; empty when the whole section is the wrong type
+    section: str = ""  # kind "type", "value" and "unknown"
+    key: str = ""  # kind "type", "value" and "unknown"; empty for a whole section
     expected: str = ""  # kind "type" and "value" only
 
 
@@ -177,7 +179,15 @@ class ConfigReport:
     config: Config
     files: list[ConfigFileInfo] = field(default_factory=list)
     problems: list[ConfigProblem] = field(default_factory=list)
+    # unknown sections and keys (#152): reported in both modes, never raised. A typo such as
+    # `timout` otherwise changed nothing and said nothing.
+    warnings: list[ConfigProblem] = field(default_factory=list)
     explicit: bool = False  # the path came from --config
+
+
+def _did_you_mean(name: str, known: Any) -> str:
+    close = difflib.get_close_matches(name, list(known), n=1)
+    return f" (did you mean {close[0]}?)" if close else ""
 
 
 def _type_name(template: Any) -> str:
@@ -233,6 +243,26 @@ def load_config_report(explicit_path: str | None = None, strict: bool = False) -
             problem(ConfigProblem(path, "read" if isinstance(e, OSError) else "parse", str(e)))
             continue
         report.files.append(ConfigFileInfo(path, True, data))
+        for section, value in data.items():
+            if section in SECTIONS:
+                continue
+            # `[[book]]` (a list of tables) is the shape of a batch books file, so it is no typo
+            if (
+                section == "book"
+                and isinstance(value, list)
+                and all(isinstance(v, dict) for v in value)
+            ):
+                continue
+            if not isinstance(value, dict):  # a key above every [section] header
+                owners = [
+                    s for s in SECTIONS if section in {f.name for f in fields(getattr(defaults, s))}
+                ]
+                hint = f" (it belongs in [{owners[0]}])" if owners else ""
+                msg = f"top-level key {section}{hint}: keys belong in a [section]; pdf2wiki ignores it"
+                report.warnings.append(ConfigProblem(path, "unknown", msg, "", section))
+                continue
+            msg = f"unknown section [{section}]{_did_you_mean(section, SECTIONS)}; pdf2wiki ignores it"
+            report.warnings.append(ConfigProblem(path, "unknown", msg, section))
         for section in SECTIONS:
             if section not in data:
                 continue
@@ -245,6 +275,9 @@ def load_config_report(explicit_path: str | None = None, strict: bool = False) -
             valid = {f.name for f in fields(obj)}
             for key, value in data[section].items():
                 if key not in valid:
+                    hint = _did_you_mean(key, sorted(valid))
+                    msg = f"unknown key {key} in [{section}]{hint}; pdf2wiki ignores it"
+                    report.warnings.append(ConfigProblem(path, "unknown", msg, section, key))
                     continue
                 template = getattr(fresh, key)
                 if not _value_ok(template, value):

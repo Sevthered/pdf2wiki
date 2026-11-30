@@ -65,9 +65,10 @@ knowledge vault. Claude can consult it while you plan, and review your code agai
 cites the exact `[[Page-Name]]`. It's the "LLM Wiki" pattern (an alternative to RAG/embeddings):
 plain Markdown read just-in-time, with coverage discovered from the vault itself. **MIT-licensed.**
 
-The plugin reads the `wiki/` concept and entity pages of a vault, not the chapter files. pdf2wiki does
-not write those pages. An ingest step writes them from the chapters: for example Claude with an
-ingest skill, or you by hand. See [vault layout](docs/llm-wiki/reference/vault-layout.md).
+The plugin reads the `wiki/` concept and entity pages of a vault first. It opens a cited chapter only
+when a page does not have enough depth. pdf2wiki writes the chapters but not the `wiki/` pages. An
+ingest step writes those pages from the chapters: for example Claude with an ingest skill, or you by
+hand. See [vault layout](docs/llm-wiki/reference/vault-layout.md).
 
 ```bash
 claude plugin marketplace add https://github.com/Sevthered/pdf2wiki

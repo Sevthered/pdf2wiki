@@ -225,3 +225,26 @@ def test_bad_regex_fails_before_any_output(vault: Path, capsys: pytest.CaptureFi
 def test_main_rejects_a_missing_wiki_and_no_terms(tmp_path: Path) -> None:
     assert vc.main([str(tmp_path / "nowhere"), "x"]) == 2
     assert vc.main([]) == 2
+
+
+def test_a_wrong_path_and_a_vault_without_wiki_get_their_own_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # #154: only a real folder with no wiki/ is told about the ingest step
+    assert vc.main([str(tmp_path / "nowhere"), "x"]) == 2
+    err = capsys.readouterr().err
+    assert "is not a folder" in err and "ingest" not in err
+    (tmp_path / "book" / "ch").mkdir(parents=True)  # chapters only, as pdf2wiki writes them
+    assert vc.main([str(tmp_path), "x"]) == 2
+    err = capsys.readouterr().err
+    assert "has no wiki/ folder" in err and "ingest step" in err
+
+
+def test_an_empty_wiki_warns_that_the_ingest_step_has_not_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "wiki").mkdir()
+    assert vc.main([str(tmp_path), "retry"]) == 0
+    captured = capsys.readouterr()
+    assert "retry 0/0/0 NONE" in captured.out
+    assert "hold no pages" in captured.err

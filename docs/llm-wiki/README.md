@@ -9,8 +9,9 @@ It works with **any** vault laid out as `wiki/{concepts,entities,sources,domains
 domains or page names is hardcoded.
 
 The [pdf2wiki](../README.md) converter writes the chapter files of each book, not the `wiki/` pages.
-An ingest step writes those pages from the chapters, and the plugin reads them. Without `wiki/`
-pages, the plugin cannot answer, and its coverage check stops with an error.
+An ingest step writes those pages from the chapters, and the plugin reads them. A vault with no
+`wiki/` folder stops the coverage check with an error. A `wiki/` folder with no pages gives a warning,
+and every topic is not covered.
 
 The plugin ships the **query side only** — two skills and one agent. Ingest tooling is a later release.
 

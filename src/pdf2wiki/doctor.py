@@ -135,6 +135,17 @@ def check_config(report: Any, explicit: bool | None = None) -> list[Check]:
                     fix,
                 )
             )
+    for w in getattr(report, "warnings", []):
+        what = f"key {w.key} in [{w.section}]" if w.key else f"section [{w.section}]"
+        out.append(
+            Check(
+                "core",
+                "config",
+                WARN,
+                f"{w.path}: {w.message}",
+                f"correct or remove the {what}",
+            )
+        )
     if not explicit and not any(f.exists for f in report.files):
         searched = ", ".join(f.path for f in report.files)
         out.append(

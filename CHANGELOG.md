@@ -88,6 +88,10 @@ All notable changes to this project are documented here. The format is based on
   watermark text with a space in the whole document, code blocks too. A short line that repeats on
   most pages could then change the byte-exact code. Now the scrub changes only the prose between
   fenced code blocks. It uses the fence rules of phase 5.
+- **An unknown config key or section gives a warning (#152).** A misspelled key, such as `timout`,
+  changed nothing and said nothing. Now each command prints a `warning:` line that names the file,
+  the section and the key, with the closest known name. `doctor` shows it as a warning. A
+  `[[book]]` table is not reported, because a batch books file has that shape.
 - **A code block that holds its own ``` line stays one block (#153).** The render always used a
   three-backtick fence, so a code body with a ``` line closed the block early. Now the fence is one
   backtick longer than the longest backtick run at the start of a body line.

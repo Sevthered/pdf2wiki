@@ -84,6 +84,9 @@ All notable changes to this project are documented here. The format is based on
   `chapters/` and the copy into the vault were outside the error handling. A full disk or a
   permission error there stopped the whole batch. Now the book gets the new manifest status
   `place_failed`, and the batch continues.
+- **A code block that holds its own ``` line stays one block (#153).** The render always used a
+  three-backtick fence, so a code body with a ``` line closed the block early. Now the fence is one
+  backtick longer than the longest backtick run at the start of a body line.
 - **The cloud merge runs the coverage gate (#150).** `--cloud-model merge` did not check that each
   page with real text produced a block. A page that the cloud pipeline pass dropped was lost with no
   message. Now the merge stops with `FAILED coverage`, as the local merge does. The gate runs before

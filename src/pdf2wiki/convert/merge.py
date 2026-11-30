@@ -34,6 +34,7 @@ from typing import Any
 from .. import bookmeta
 from ..slug import check_slug
 from . import mineru_cli
+from ..phase5.fences import fence_for
 from .block import Block
 
 # ---------- environment ----------
@@ -800,7 +801,8 @@ def render(b: Block) -> str:
             flag = "<!-- code-verify: hybrid indentation may be broken (failed a Python indent sanity check); verify manually. -->\n"
         if body.lstrip().startswith("```"):  # MinerU already fenced it (with a language)
             return flag + body
-        return flag + f"```{b.sub_type}\n{body}\n```"
+        fence = fence_for(body)  # a body with its own ``` line must not end the block (#153)
+        return flag + f"{fence}{b.sub_type}\n{body}\n{fence}"
     if t == "list":
         return "\n".join("- " + str(x) for x in b.list_items)
     if t == "equation":

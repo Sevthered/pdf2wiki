@@ -8,6 +8,7 @@ Single shared implementation — the converter's full renderer and the QA review
 drift apart (historically this logic existed in three copies)."""
 
 from .convert.block import Block
+from .phase5.fences import fence_for
 
 
 def render_block(b: Block) -> str:
@@ -18,7 +19,8 @@ def render_block(b: Block) -> str:
         lvl = b.text_level
         return ("#" * int(lvl) + " " if lvl else "") + (b.text or "")
     if t == "code":
-        return f"```{b.sub_type}\n{b.code_body}\n```"
+        fence = fence_for(b.code_body)  # a body with its own ``` line must not end the block
+        return f"{fence}{b.sub_type}\n{b.code_body}\n{fence}"
     if t == "list":
         return "\n".join("- " + str(x) for x in b.list_items)
     if t == "equation":

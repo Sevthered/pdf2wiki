@@ -156,6 +156,18 @@ def transform(md: str, fn: Callable[[Block], str | None]) -> str:
     return "".join(pieces)
 
 
+_RUN_AT_LINE_START = re.compile(r"^[ \t]{0,3}(`{3,})", re.M)
+
+
+def fence_for(body: str) -> str:
+    """The backtick fence to wrap `body` in: three backticks, or one more than the longest run of
+    three or more backticks at the start of a body line (up to three spaces in). A shorter fence
+    would let that line close the block early (CommonMark 4.5), and the rest of the body would
+    render as Markdown. A run inside a line, or after four spaces, can never close a block."""
+    runs = [len(m.group(1)) for m in _RUN_AT_LINE_START.finditer(body)]
+    return "`" * max([3] + [n + 1 for n in runs])
+
+
 def code_lines(lines: list[str]) -> set[int]:
     """Indices of lines that belong to a fenced code block, fence lines included.
 

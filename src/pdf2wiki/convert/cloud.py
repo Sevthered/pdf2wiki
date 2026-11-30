@@ -652,6 +652,7 @@ def convert_book_cloud_merge(
         merge,
         normalize_chapters_from_toc,
         render,
+        scrub_watermarks,
         toc_level1,
     )
 
@@ -716,8 +717,7 @@ def convert_book_cloud_merge(
             final, work
         )  # copies base(pipeline) images; rewrites img_path -> images/<hash>.jpg
         md = "\n\n".join(render(Block.from_dict(b)) for b in final)
-        for w in wm:
-            md = md.replace(w, " ")
+        md = scrub_watermarks(md, wm)  # never inside a code block (#151)
         with open(os.path.join(work, f"{slug}.md"), "w", encoding="utf-8") as f:
             f.write(md)
         with open(os.path.join(work, "blocks.json"), "w", encoding="utf-8") as f:

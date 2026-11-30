@@ -32,9 +32,10 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from .. import bookmeta
+from ..phase5.fences import blocks as fence_blocks
+from ..phase5.fences import fence_for
 from ..slug import check_slug
 from . import mineru_cli
-from ..phase5.fences import fence_for
 from .block import Block
 
 # ---------- environment ----------
@@ -782,6 +783,31 @@ def normalize_chapters_from_toc(
 # ---------- render ----------
 
 
+def scrub_watermarks(md: str, wm: set[str]) -> str:
+    """Replace each watermark with a space in the prose of `md`, never inside a fenced code block.
+
+    The watermark can be part of a longer prose line (a caption, merged text), so the replace is a
+    plain string replace, as before. But a code block is the byte-exact pipeline text, and a short
+    line that repeats on most pages can also be code (#151). The fence lexer is the one phase 5
+    uses, so the scrub and the later steps agree on where code is.
+    """
+    if not wm:
+        return md
+    out: list[str] = []
+    pos = 0
+    for blk in fence_blocks(md):
+        prose = md[pos : blk.offset]
+        for w in wm:
+            prose = prose.replace(w, " ")
+        out += [prose, blk.raw]
+        pos = blk.offset + len(blk.raw)
+    tail = md[pos:]
+    for w in wm:
+        tail = tail.replace(w, " ")
+    out.append(tail)
+    return "".join(out)
+
+
 def render(b: Block) -> str:
     t = b.type
     if t == "text":
@@ -973,8 +999,7 @@ def convert_book(
             say(f"chapter normalize from ToC: {toc_stats}")
         collect_images(final, work)
         md = "\n\n".join(render(Block.from_dict(b)) for b in final)
-        for w in wm:  # scrub watermark embedded in captions/merged text
-            md = md.replace(w, " ")
+        md = scrub_watermarks(md, wm)  # embedded in captions/merged text; never in code (#151)
         with open(f"{work}/{slug}.md", "w", encoding="utf-8") as f:
             f.write(md)
         with open(f"{work}/blocks.json", "w", encoding="utf-8") as f:

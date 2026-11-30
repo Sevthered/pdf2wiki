@@ -84,6 +84,10 @@ All notable changes to this project are documented here. The format is based on
   `chapters/` and the copy into the vault were outside the error handling. A full disk or a
   permission error there stopped the whole batch. Now the book gets the new manifest status
   `place_failed`, and the batch continues.
+- **The watermark scrub never changes code (#151).** After the render, the merge replaced each
+  watermark text with a space in the whole document, code blocks too. A short line that repeats on
+  most pages could then change the byte-exact code. Now the scrub changes only the prose between
+  fenced code blocks. It uses the fence rules of phase 5.
 - **A code block that holds its own ``` line stays one block (#153).** The render always used a
   three-backtick fence, so a code body with a ``` line closed the block early. Now the fence is one
   backtick longer than the longest backtick run at the start of a body line.

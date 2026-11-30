@@ -14,12 +14,16 @@ markers.
 ├── base_0_39/         # pipeline pass output (one dir per seg-page chunk)
 │   ├── ...            # MinerU content_list.json etc.
 │   └── (base_0_39.log, base_0_39/.done next to it)
-└── hy_40_64/          # hybrid VLM pass output (one dir per rich-page run)
+├── hy_40_64/          # hybrid VLM pass output (one dir per rich-page run)
+└── hy_40_64.new/      # only while a pass runs again, or after it failed (see below)
 ```
 
 `<out_root>` defaults to `~/pdf2wiki/out` (config `[convert] out_root`, or `--out`). The `base_*` and
 `hy_*` directories are the MinerU pass caches. Their `.done` sentinels drive
-[resumability](pipeline-stages.md#stage-1--convert-pdf2wiki-convert).
+[resumability](pipeline-stages.md#stage-1--convert-pdf2wiki-convert). A `.done` is a JSON key (PDF
+hash, pass kind, arguments, pages). Do not edit it. To make a pass run again, delete its folder. A
+`<pass>.new` folder holds a pass that runs again, or the output of a pass that failed. The next run
+uses it, swaps it in or clears it.
 
 ## After phase5
 

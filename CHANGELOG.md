@@ -114,7 +114,8 @@ All notable changes to this project are documented here. The format is based on
   those passes. An empty or damaged `.done` is never trusted. An unreadable PDF stops the book
   before a pass and deletes nothing. A new pass is built in `<pass>.new`, and the old pass stays in
   place until the new pass is complete. So a failure, a kill or Ctrl-C never costs a cached pass,
-  and a failed pass leaves its output in `<pass>.new`. Ctrl-C stops the MinerU process group. A
+  and a failed pass leaves its output in `<pass>.new`. Ctrl-C, SIGTERM and SIGHUP (the remote
+  `timeout`, a lost ssh session) stop the MinerU process group, so no orphan keeps the GPU. A
   missing MinerU fails the book only when a pass must run. The recorded server keeps only its scheme, host and
   port.
 - **The cloud merge runs the coverage gate (#150).** `--cloud-model merge` did not check that each

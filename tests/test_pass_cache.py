@@ -84,7 +84,7 @@ def test_a_pass_writes_a_json_key(tmp_path):
     assert m["cache"] == 2
     assert m["pdf_sha256"] == merge_mod.sha256_file(pdf)
     assert m["pass"] == "pipeline" and m["args"] == ["-m", "txt"] and m["pages"] == [0, 0]
-    assert m["recorded"]["mineru"] == "3.4.2"
+    assert m["recorded"]["mineru"] == "3.4"
 
 
 def test_the_same_pdf_and_pass_is_reused_without_mineru(tmp_path):
@@ -161,8 +161,8 @@ def test_two_formats_of_one_version_are_one_version(tmp_path):
     pdf = _pdf(tmp_path / "a.pdf")
     cache = merge_mod.PassCache.for_pdf(pdf)
     _pass(tmp_path, _mineru(tmp_path / "x", "mineru, version 3.4.2"), pdf, cache=cache, name="p1")
-    _pass(tmp_path, _mineru(tmp_path / "y", "MinerU version 3.4.2"), pdf, cache=cache, name="p2")
-    assert cache.versions == {"3.4.2"} and cache.notes() == []
+    _pass(tmp_path, _mineru(tmp_path / "y", "MinerU version 3.4"), pdf, cache=cache, name="p2")
+    assert cache.versions == {"3.4"} and cache.notes() == []
 
 
 def test_a_failed_new_pass_puts_the_old_pass_back(tmp_path):
@@ -251,6 +251,7 @@ def test_ctrl_c_kills_the_mineru_process_group(tmp_path, monkeypatch):
         ("http://[::1]:8000/v1", "http://[::1]:8000"),
         ("http://gpu:notaport/", "http://gpu"),
         ("https://user:pw@gpu/x?k=1", "https://gpu"),
+        ("localhost:30000", "localhost:30000"),
     ],
 )
 def test_the_server_origin(url, origin):
@@ -319,11 +320,11 @@ def test_an_unreadable_pdf_never_deletes_a_cached_pass(tmp_path):
 def test_the_book_reports_mixed_mineru_versions(tmp_path):
     pdf = _pdf(tmp_path / "a.pdf")
     old = _mineru(tmp_path / "old", "mineru, version 3.4.2")
-    new = _mineru(tmp_path / "new", "mineru, version 3.4.3")
+    new = _mineru(tmp_path / "new", "mineru, version 3.5.0")
     cache = merge_mod.PassCache.for_pdf(pdf)
     _pass(tmp_path, old, pdf, cache=cache, name="p1")
     _pass(tmp_path, new, pdf, cache=cache, name="p2")
-    assert cache.versions == {"3.4.2", "3.4.3"}
+    assert cache.versions == {"3.4", "3.5"}
     assert any("mixes" in n for n in cache.notes())
 
 
@@ -463,3 +464,53 @@ def test_the_notes_appear_when_the_book_fails(tmp_path, monkeypatch):
     ok, log = convert_book(pdf, "b", str(tmp_path / "out"), cfg=cfg)
     assert not ok and "FAILED" in log
     assert "come from pdf2wiki 0.4.3 or earlier" in log
+
+
+def test_a_done_with_a_recorded_field_of_the_wrong_type_is_damaged_not_a_crash(tmp_path, capsys):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf)
+    done = tmp_path / "p" / ".done"
+    m = json.loads(done.read_text())
+    m["recorded"] = "3.4.2"
+    done.write_text(json.dumps(m))
+    _pass(tmp_path, binary, pdf)
+    assert _runs(binary) == 2
+    assert ".done is not valid" in capsys.readouterr().out
+
+
+def test_a_failed_pass_output_is_removed_when_the_cache_is_used(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf)
+    (tmp_path / "p.new" / "partial").mkdir(parents=True)
+    _pass(tmp_path, binary, pdf)
+    assert not (tmp_path / "p.new").exists()
+
+
+def test_a_missing_mineru_says_how_to_install_it(tmp_path):
+    with pytest.raises(merge_mod.PassFailed, match=r"Install: .*mineru\[all\]"):
+        _pass(tmp_path, "", _pdf(tmp_path / "a.pdf"))
+
+
+def test_sigterm_during_a_pass_kills_the_mineru_process_group(tmp_path, monkeypatch):
+    import signal
+
+    killed = {}
+
+    class Proc:
+        pid = 4343
+
+        def wait(self, timeout=None):
+            if "sent" not in killed:
+                killed["sent"] = True
+                os.kill(os.getpid(), signal.SIGTERM)  # as the remote `timeout` does
+            return -9
+
+    monkeypatch.setattr(merge_mod, "require_supported_mineru", lambda *a, **k: None)
+    monkeypatch.setattr(merge_mod.subprocess, "Popen", lambda *a, **k: Proc())
+    monkeypatch.setattr(merge_mod.os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(merge_mod.os, "killpg", lambda pg, sig: killed.setdefault("pg", pg))
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(merge_mod._Stopped):
+        _pass(tmp_path, "mineru", _pdf(tmp_path / "a.pdf"))
+    assert killed["pg"] == 4343
+    assert signal.getsignal(signal.SIGTERM) == before  # the handler is put back

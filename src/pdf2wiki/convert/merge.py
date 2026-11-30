@@ -18,6 +18,7 @@ Fidelity rules learned from real books:
 """
 
 import ast
+import contextlib
 import difflib
 import glob
 import hashlib
@@ -29,6 +30,7 @@ import shutil
 import signal
 import subprocess
 import textwrap
+import threading
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -322,18 +324,23 @@ def _read_pass_marker(path: str) -> str | dict[str, Any] | None:
         return None
     if not all(k in data for k in _PASS_KEY):
         return None
+    if not isinstance(data.get("recorded", {}), dict):  # damaged: never trusted, never a crash
+        return None
     return data
 
 
 def _version_number(line: str) -> str:
-    """`3.4.2` from a `mineru --version` line, so two formats of one version compare equal."""
-    m = re.search(r"\d+\.\d+(?:\.\d+)?", line)
-    return m.group(0) if m else ""
+    """`3.4` from a `mineru --version` line: major.minor, so two formats of one install (with or
+    without the patch number) compare equal, and the mixed-version warning is not raised falsely."""
+    m = re.search(r"(\d+)\.(\d+)", line)
+    return f"{m.group(1)}.{m.group(2)}" if m else ""
 
 
 def _server_origin(url: str) -> str:
     """scheme://host:port of a server URL: no user, password, path or query in a .done file."""
     u = urlparse(url)
+    if not u.netloc:  # `localhost:30000` with no scheme: urlparse reads the host as the scheme
+        u = urlparse("//" + url)
     host = u.hostname or ""
     if ":" in host:  # IPv6: keep the brackets, or the port cannot be told from the address
         host = f"[{host}]"
@@ -341,7 +348,8 @@ def _server_origin(url: str) -> str:
         port = u.port
     except ValueError:  # a port that is not a number: record the host only, never fail the pass
         port = None
-    return f"{u.scheme}://{host}" + (f":{port}" if port else "")
+    prefix = f"{u.scheme}://" if u.scheme else ""
+    return prefix + host + (f":{port}" if port else "")
 
 
 def _remove_path(path: str) -> None:
@@ -349,6 +357,31 @@ def _remove_path(path: str) -> None:
         os.unlink(path)
     elif os.path.isdir(path):
         shutil.rmtree(path)
+
+
+class _Stopped(BaseException):
+    """SIGTERM or SIGHUP while a pass runs (the remote `timeout`, a lost ssh session)."""
+
+
+@contextlib.contextmanager
+def _signals_raise() -> Any:
+    """While a pass runs, turn SIGTERM and SIGHUP into an exception. Without it, Python ends at
+    once and MinerU (in its own session) keeps the GPU and keeps writing. With it, the handler
+    around the wait kills MinerU's process group first. Only the main thread can set handlers."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(signum: int, _frame: Any) -> None:
+        raise _Stopped(f"signal {signum}")
+
+    sigs = [s for s in (signal.SIGTERM, getattr(signal, "SIGHUP", None)) if s is not None]
+    old = {s: signal.signal(s, stop) for s in sigs}
+    try:
+        yield
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
 
 
 def _kill_group(proc: subprocess.Popen[bytes]) -> None:
@@ -480,11 +513,15 @@ def run_mineru(
     new = f"{outdir}.new"
     _adopt_finished_new(outdir, new, key, cache, tag)
     if _cached(outdir, key, cache, pdf, tag, say):
+        if os.path.lexists(new):  # a failed pass's output: not needed once the cache is used
+            with contextlib.suppress(OSError):
+                _remove_path(new)
         return _load_pass(outdir, a)
     if not mineru_bin:
         raise PassFailed(
             f"FAILED pass [{tag}] pages {a}-{b}: the pass must run, but the mineru CLI is not found "
-            "on PATH and [mineru].binary is not set"
+            f"on PATH and [mineru].binary is not set. Install: {mineru_cli.fix(None)}, or set "
+            "[mineru].binary in pdf2wiki.toml"
         )
     require_supported_mineru(mineru_bin, env, clean_cwd)
     probe = _probe_key(mineru_bin)  # the version this pass runs with, read before it runs
@@ -528,7 +565,8 @@ def run_mineru(
             start_new_session=True,
         )
         try:
-            rc = proc.wait(timeout=timeout)
+            with _signals_raise():
+                rc = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired as e:
             _kill_group(proc)
             raise PassFailed(

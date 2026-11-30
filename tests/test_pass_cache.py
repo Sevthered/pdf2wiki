@@ -514,3 +514,68 @@ def test_sigterm_during_a_pass_kills_the_mineru_process_group(tmp_path, monkeypa
         _pass(tmp_path, "mineru", _pdf(tmp_path / "a.pdf"))
     assert killed["pg"] == 4343
     assert signal.getsignal(signal.SIGTERM) == before  # the handler is put back
+
+
+def test_an_ignored_sighup_stays_ignored_during_a_pass():
+    # `nohup pdf2wiki convert ...`: a lost ssh session must not stop hours of GPU work
+    import signal
+
+    old_hup = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        with merge_mod._signals_raise():
+            assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+            assert signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, old_hup)
+
+
+def test_a_failed_rerun_keeps_the_log_of_the_cached_pass(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf, "hybrid-engine", ("--effort", "medium"), name="hy")
+    (tmp_path / "hy.log").write_text("the log of the cached pass\n")
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    fail = bad / "mineru"
+    fail.write_text(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'mineru, version 3.4.2'; exit 0; fi\n"
+        "echo boom; exit 1\n"
+    )
+    fail.chmod(0o755)
+    with pytest.raises(merge_mod.PassFailed, match=r"hy\.new\.log"):
+        _pass(tmp_path, str(fail), pdf, "hybrid-engine", ("--effort", "high"), name="hy")
+    assert (tmp_path / "hy.log").read_text() == "the log of the cached pass\n"
+    assert "boom" in (tmp_path / "hy.new.log").read_text()
+
+
+def test_a_successful_rerun_moves_its_log_over_the_old_one(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    _pass(tmp_path, binary, pdf, "hybrid-engine", ("--effort", "medium"), name="hy")
+    (tmp_path / "hy.log").write_text("old\n")
+    _pass(tmp_path, binary, pdf, "hybrid-engine", ("--effort", "high"), name="hy")
+    assert (tmp_path / "hy.log").read_text() != "old\n"
+    assert not (tmp_path / "hy.new.log").exists()
+
+
+def test_an_unparsable_server_url_records_nothing_and_never_fails():
+    assert merge_mod._server_origin("http://[fd00::5:30000") == ""
+
+
+def test_an_output_path_with_glob_characters_finds_its_pass(tmp_path):
+    binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
+    blocks, _ = _pass(tmp_path, binary, pdf, name="books [2026]")
+    _pass(tmp_path, binary, pdf, name="books [2026]")
+    assert blocks == [] and _runs(binary) == 1
+
+
+def test_a_signal_during_convert_book_is_logged_before_it_stops(tmp_path, monkeypatch, capsys):
+    from pdf2wiki.convert.merge import convert_book
+
+    def stopped(*a, **k):
+        raise merge_mod._Stopped("signal 15")
+
+    monkeypatch.setattr(merge_mod, "run_pipeline_chunks", stopped)
+    pdf = _book_pdf(tmp_path)
+    with pytest.raises(merge_mod._Stopped):
+        convert_book(pdf, "b", str(tmp_path / "out"), cfg=_book_cfg(tmp_path, "/bin/true"))
+    assert "FAILED: stopped by signal 15" in capsys.readouterr().out

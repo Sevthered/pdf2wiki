@@ -338,6 +338,13 @@ def _version_number(line: str) -> str:
 
 def _server_origin(url: str) -> str:
     """scheme://host:port of a server URL: no user, password, path or query in a .done file."""
+    try:
+        return _origin(url)
+    except ValueError:  # a URL that cannot be parsed (an unclosed IPv6 bracket): record nothing
+        return ""
+
+
+def _origin(url: str) -> str:
     u = urlparse(url)
     if not u.netloc:  # `localhost:30000` with no scheme: urlparse reads the host as the scheme
         u = urlparse("//" + url)
@@ -376,6 +383,9 @@ def _signals_raise() -> Any:
         raise _Stopped(f"signal {signum}")
 
     sigs = [s for s in (signal.SIGTERM, getattr(signal, "SIGHUP", None)) if s is not None]
+    # a signal that is ignored stays ignored: `nohup` sets SIGHUP to SIG_IGN so that a conversion
+    # survives a lost ssh session, and a lost session must not kill hours of GPU work
+    sigs = [s for s in sigs if signal.getsignal(s) is not signal.SIG_IGN]
     old = {s: signal.signal(s, stop) for s in sigs}
     try:
         yield
@@ -403,7 +413,8 @@ def _changed(marker: dict[str, Any], key: dict[str, Any], cache: PassCache) -> l
 
 
 def _content_lists(folder: str) -> list[str]:
-    return glob.glob(f"{folder}/*/*/*content_list.json")
+    # escaped: a `[` in a real path (`~/books [2026]`) is not a glob class
+    return glob.glob(os.path.join(glob.escape(folder), "*", "*", "*content_list.json"))
 
 
 def _cached(
@@ -449,6 +460,8 @@ def _swap_in(new: str, outdir: str, tag: str) -> None:
         if os.path.lexists(outdir):
             _remove_path(outdir)
         os.rename(new, outdir)
+        if os.path.exists(f"{new}.log"):  # the new pass's log replaces the old one only now
+            os.replace(f"{new}.log", f"{outdir}.log")
     except OSError as e:
         raise PassFailed(
             f"FAILED pass [{tag}]: the new pass is complete in {new} but cannot replace {outdir}: "
@@ -551,51 +564,55 @@ def run_mineru(
         *extra,
     ]
     say("  run: " + " ".join(cmd[3:]))
-    with open(f"{outdir}.log", "w", encoding="utf-8") as log:
+    log_path = f"{new}.log"  # beside the new pass: the cached pass keeps its own log until the swap
+    with open(log_path, "w", encoding="utf-8") as log, _signals_raise():
         # start_new_session=True puts MinerU in its own process group so a timeout can SIGKILL the
         # WHOLE group. MinerU spawns vllm/torch workers; a bare child-kill would orphan them and an
         # orphaned worker pins GPU VRAM, so the resumed pass OOMs (Timeouts-Pattern [!warning]: a
-        # timeout must kill the underlying work, not just the wrapper).
-        proc = subprocess.Popen(  # noqa: S603 - list-form argv, no shell; cmd is built internally, not user text
-            cmd,
-            env=env,
-            cwd=clean_cwd,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        # timeout must kill the underlying work, not just the wrapper). The signal handlers are in
+        # place before Popen, so no SIGTERM or SIGHUP can leave MinerU running.
+        proc: subprocess.Popen[bytes] | None = None
         try:
-            with _signals_raise():
-                rc = proc.wait(timeout=timeout)
+            proc = subprocess.Popen(  # noqa: S603 - list-form argv, no shell; cmd is built internally, not user text
+                cmd,
+                env=env,
+                cwd=clean_cwd,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            rc = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired as e:
-            _kill_group(proc)
+            if proc is not None:
+                _kill_group(proc)
             raise PassFailed(
                 f"FAILED pass [{tag}] pages {a}-{b}: timed out after {timeout}s (process group killed). "
-                f"log: {outdir}.log — completed passes are cached; re-run to resume from here."
+                f"log: {log_path} — completed passes are cached; re-run to resume from here."
             ) from e
         except BaseException:
-            # Ctrl-C reaches only pdf2wiki: MinerU has its own session. Stop it, or it keeps
-            # the GPU and keeps writing.
-            _kill_group(proc)
+            # Ctrl-C, SIGTERM and SIGHUP reach only pdf2wiki: MinerU has its own session. Stop it,
+            # or it keeps the GPU and keeps writing.
+            if proc is not None:
+                _kill_group(proc)
             raise
         if rc != 0:
             # click exits on the first unknown option, so the head of the log holds the error
-            with open(f"{outdir}.log", encoding="utf-8", errors="replace") as f:
+            with open(log_path, encoding="utf-8", errors="replace") as f:
                 if mineru_cli.NO_3X_CLI in f.read(64 * 1024):
                     why = "it rejects the MinerU 3.x options (MinerU 4 has another CLI)"
                     raise UnsupportedMinerU(
-                        f"FAILED pass [{tag}]: {mineru_bin}: {why}. log: {outdir}.log. "
+                        f"FAILED pass [{tag}]: {mineru_bin}: {why}. log: {log_path}. "
                         f"Install: {mineru_cli.fix(None)}",
                         why,
                     )
             raise PassFailed(
-                f"FAILED pass [{tag}] pages {a}-{b} (exit {rc}). log: {outdir}.log, output: "
+                f"FAILED pass [{tag}] pages {a}-{b} (exit {rc}). log: {log_path}, output: "
                 f"{new} — completed passes are cached; fix root cause and re-run to resume from here."
             )
     if not _content_lists(new):
         raise PassFailed(
             f"FAILED pass [{tag}] pages {a}-{b}: exited 0 but produced no content_list.json. "
-            f"log: {outdir}.log, output: {new}"
+            f"log: {log_path}, output: {new}"
         )
     version = _version_number(_VERSION_LINES.get(probe, ""))
     if version:
@@ -1339,6 +1356,10 @@ def convert_book(
         say(f"final types: {dict(Counter(b['type'] for b in final))}")
         say(f"wrote {work}/{slug}.md ({len(md)} chars)")
         return True, "\n".join(lines)
+    except _Stopped as e:  # SIGTERM or SIGHUP during a pass: say so, then stop the process
+        say_notes()
+        say(f"FAILED: stopped by {e} during a MinerU pass (MinerU was stopped too)")
+        raise
     except UnsupportedMinerU as e:
         say_notes()
         fix = mineru_cli.fix(bool(cfg.mineru.hybrid_server_url))

@@ -161,6 +161,9 @@ def _cmd_phase5(a: argparse.Namespace, cfg: Any) -> int:
             apply=a.apply,
             pdf_path=a.pdf,
             links=a.links,
+            # only the default <md dir>/chapters is pdf2wiki's own folder; an --out folder (a
+            # vault, for example) can hold later edits, so its stale files are only listed
+            prune_stale=a.out is None,
         )
     except BookMetaError as e:
         print(f"error: {e}. Check the path, or leave out --pdf.", file=sys.stderr)
@@ -202,6 +205,18 @@ def _cmd_phase5(a: argparse.Namespace, cfg: Any) -> int:
     print(f"chapter_split: {cs['boundaries']} boundaries")
     for i, t in enumerate(cs["titles"], 1):
         print(f"  {i:2d}. {t}")
+    if cs["stale"]:
+        if cs["stale_removed"]:
+            verb = "removed"
+        elif a.out is None:
+            verb = "would remove"
+        else:
+            verb = "found (not removed, because --out names the folder)"
+        print(f"  {verb} {len(cs['stale'])} stale chapter file(s) of an earlier split:")
+        for path in cs["stale"]:
+            print(f"    {os.path.basename(path)}")
+        for err in cs["stale_errors"]:
+            print(f"  ⚠ could not remove {err}")
     bi = report["book_index"]
     meta, how = bi["meta"], bi["meta"]["sources"]
     found = [

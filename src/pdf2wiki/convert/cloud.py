@@ -362,7 +362,10 @@ def _run_cloud_pass(
         "language": c.language,
         "extra_formats": list(c.extra_formats),
     }
-    digest = _pdf_sha256(pdf_path) if os.path.exists(pdf_path) else None
+    try:
+        digest = _pdf_sha256(pdf_path) if os.path.exists(pdf_path) else None
+    except OSError as e:  # a folder, or no read permission: a CloudError, as every other failure
+        raise CloudError(f"cannot read PDF '{pdf_path}': {e}") from e
     key = (digest, _settings_sha256(settings)) if digest else None
     existing = (
         glob.glob(f"{dest_dir}/full.md")

@@ -73,6 +73,17 @@ All notable changes to this project are documented here. The format is based on
   cannot read never deletes a cached pass. A merge pass from 0.4.3 or earlier has no hash, so
   pdf2wiki uses it and says that it cannot check it. A single pass from 0.4.3 or earlier, in
   `_cloud`, is not used, because its model is unknown. pdf2wiki says so.
+- **A new split removes the chapter files of an earlier split (#147).** `phase5 --apply` wrote the
+  new chapter files and removed nothing. Old `NN-<title>.md` files stayed beside the new files, and
+  `batch` copied them into the vault. Now `phase5 --apply` removes them from its own `chapters/`
+  folder, and a dry run lists them. With `--out`, it only lists them. A file is removed only if its
+  frontmatter has the same `book:` and `tags: [book]`, and a file that cannot be removed does not
+  fail the book. In the vault, `batch` removes nothing, because a vault file can hold later edits.
+  It lists the stale files and records them in the manifest as `vault_stale`.
+- **A failed copy at the end of a batch fails only that book (#148).** The image copy into
+  `chapters/` and the copy into the vault were outside the error handling. A full disk or a
+  permission error there stopped the whole batch. Now the book gets the new manifest status
+  `place_failed`, and the batch continues.
 - **The cloud merge runs the coverage gate (#150).** `--cloud-model merge` did not check that each
   page with real text produced a block. A page that the cloud pipeline pass dropped was lost with no
   message. Now the merge stops with `FAILED coverage`, as the local merge does. The gate runs before

@@ -715,3 +715,12 @@ def test_single_cloud_pass_says_an_old_cloud_folder_is_not_used(tmp_path, monkey
     monkeypatch.setattr(cloud, "_run_cloud_pass", fake_pass)
     _, log = cloud.convert_book_cloud(str(pdf), "book", str(tmp_path / "out"), cfg=cfg)
     assert "_cloud holds a cloud pass from pdf2wiki 0.4.3 or earlier" in log
+
+
+def test_run_cloud_pass_reports_an_unreadable_pdf_as_a_cloud_error(tmp_path):
+    folder = tmp_path / "book.pdf"
+    folder.mkdir()  # exists, but cannot be read as a file
+    with pytest.raises(cloud.CloudError, match="cannot read PDF"):
+        cloud._run_cloud_pass(
+            str(folder), "pipeline", "t", load_config(), str(tmp_path / "_cloud_pipeline"), print
+        )

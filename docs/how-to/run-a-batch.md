@@ -89,7 +89,8 @@ The batch finishes the current book, consumes the `STOP` file, and exits. Re-run
 
 ## Read the manifest
 
-Each slug's status is one of `convert_failed`, `fetch_failed`, `phase5_failed`, or `done` — see
+Each slug's status is one of `convert_failed`, `fetch_failed`, `phase5_failed`, `place_failed`, or
+`done` — see
 [manifest states](../reference/pipeline-stages.md#batch-manifest-states). A failure is recorded and the
 batch moves on. It never aborts the whole run. Inspect `manifest.json` to see what failed, fix it, and
 re-run.

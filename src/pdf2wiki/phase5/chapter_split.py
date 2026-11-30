@@ -24,6 +24,7 @@ before.
 import json
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -216,6 +217,69 @@ def plan(
             )
         )
     return files, bounds
+
+
+_CHAPTER_NAME = re.compile(r"\d{2,}-.+\.md")
+
+
+def stale_files(folder: str, planned: list[str], book: str) -> list[str]:
+    """The chapter files in `folder` that an earlier split wrote and this split does not (#147).
+
+    A file is stale only if all of these are true, so that no other file is ever touched:
+
+    - its name is `NN-<title>.md`, and it is not in `planned` and not the book index page
+    - its frontmatter has the exact line `book: "<book>"` and the line `tags: [book]`
+
+    Returns the sorted paths. A folder that does not exist has no stale files.
+    """
+    if not os.path.isdir(folder):
+        return []
+    # NFC + casefold: on APFS or an SMB share, `05-Café.md` (NFC) can update a file stored as
+    # `05-cafe\u0301.md` (NFD). os.listdir returns the stored spelling, which must not look stale.
+    keep = {_name_key(os.path.basename(p)) for p in planned}
+    written = [p for p in planned if os.path.exists(p)]
+    want = f"book: {yaml_str(book)}"
+    index = slugify(book) + "-index.md"  # book_index.index_name; that module imports this one
+    stale: list[str] = []
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if _name_key(name) in keep or name == index or not _CHAPTER_NAME.fullmatch(name):
+            continue
+        if not os.path.isfile(path):
+            continue
+        if any(_same_file(path, w) for w in written):  # the file system maps the two names to one
+            continue
+        if _frontmatter_has(path, (want, "tags: [book]")):
+            stale.append(path)
+    return stale
+
+
+def _name_key(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _same_file(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _frontmatter_has(path: str, lines: tuple[str, ...]) -> bool:
+    """True if the YAML frontmatter at the top of `path` has each of `lines` as a whole line."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.readline().rstrip("\n") != "---":
+                return False
+            found: set[str] = set()
+            for _ in range(200):  # a frontmatter is short: never read a whole large file
+                line = f.readline()
+                if not line or line.rstrip("\n") == "---":
+                    break
+                found.add(line.rstrip("\n"))
+    except (OSError, UnicodeDecodeError):
+        return False
+    return all(want in found for want in lines)
 
 
 def write(files: list[PlannedFile]) -> None:

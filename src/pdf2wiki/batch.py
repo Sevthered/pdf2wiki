@@ -31,7 +31,7 @@ import tomllib
 from typing import Any
 
 from .executor import LocalExecutor, SSHExecutor
-from .phase5 import residue_lines, run_chain, xref
+from .phase5 import chapter_split, residue_lines, run_chain, xref
 from .slug import InvalidSlugError, check_slug
 
 
@@ -249,6 +249,7 @@ def run_batch(
                 source_name=os.path.basename(b["pdf"]),
                 apply=True,
                 links=links,
+                prune_stale=True,  # <work>/chapters is the batch's own folder (#147)
             )
         except Exception as e:
             print(f"  PHASE5 FAILED: {slug}: {e}")
@@ -295,15 +296,6 @@ def run_batch(
             # boundary (`cli._StdoutSurvivesItsReader`), never per print.
             with contextlib.suppress(Exception):
                 print(fallback.encode("ascii", "backslashreplace").decode("ascii"))
-        # chapters need the shared images/ dir next to them for relative refs to resolve
-        img_src = os.path.join(work, "images")
-        img_dst = os.path.join(work, "chapters", "images")
-        if os.path.isdir(img_src):
-            os.makedirs(img_dst, exist_ok=True)
-            for img in os.listdir(img_src):
-                shutil.copy(os.path.join(img_src, img), os.path.join(img_dst, img))
-
-        consec = 0  # a success resets the circuit breaker
         entry: dict[str, Any] = {
             "status": "done",
             "domain": domain,
@@ -311,14 +303,62 @@ def run_batch(
         }
         if links != "off":  # no key for an unlinked book, so the default manifest is unchanged
             entry["links"] = links
+        dest = None
         if vault:
             dest = (
                 os.path.join(os.path.expanduser(vault), domain, slug)
                 if domain
                 else os.path.join(os.path.expanduser(vault), slug)
             )
-            shutil.copytree(os.path.join(work, "chapters"), dest, dirs_exist_ok=True)
+        # The image copy and the vault copy are the last steps (#148). A file error here (a full
+        # disk, a permission) must fail this book only, like a failed convert or phase 5.
+        try:
+            # chapters need the shared images/ dir next to them for relative refs to resolve
+            img_src = os.path.join(work, "images")
+            img_dst = os.path.join(work, "chapters", "images")
+            if os.path.isdir(img_src):
+                os.makedirs(img_dst, exist_ok=True)
+                for img in os.listdir(img_src):
+                    shutil.copy(os.path.join(img_src, img), os.path.join(img_dst, img))
+            if dest is not None:
+                shutil.copytree(os.path.join(work, "chapters"), dest, dirs_exist_ok=True)
+        except (OSError, shutil.Error) as e:
+            print(f"  PLACE FAILED: {slug}: {e}")
+            manifest[slug] = {
+                "status": "place_failed",
+                "domain": domain,
+                "error_class": "place",
+                "error": str(e),
+            }
+            save()
+            consec += 1
+            if _breaker_trips(ex, consec, threshold):
+                break
+            continue
+
+        consec = 0  # a success resets the circuit breaker
+        if dest is not None:
             entry["vault_path"] = dest
+            # The vault is never cleaned (#147): its files may hold later edits. It only says
+            # which chapter files of this book the new split did not write.
+            # A report again, so it must not decide the fate of a book that is now placed: the
+            # same guard as the residue report above (an unprintable `⚠` was measured there).
+            try:
+                planned = report["chapter_split"]["files"]
+                found = chapter_split.stale_files(dest, planned, slug)
+                stale = [os.path.basename(s) for s in found]
+                if stale:
+                    entry["vault_stale"] = stale
+                    print(
+                        f"  {slug}: ⚠ {len(stale)} chapter file(s) in {dest} are from an "
+                        "earlier split:"
+                    )
+                    for name in stale:
+                        print(f"    {name}")
+            except Exception as e:
+                with contextlib.suppress(Exception):
+                    msg = f"  {slug}: VAULT STALE REPORT UNPRINTABLE ({type(e).__name__})"
+                    print(msg.encode("ascii", "backslashreplace").decode("ascii"))
             print(f"  DONE {slug} -> {dest} ({entry['minutes']} min)")
         else:
             print(f"  DONE {slug} -> {os.path.join(work, 'chapters')} ({entry['minutes']} min)")

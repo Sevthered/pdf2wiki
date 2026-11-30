@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-30
+
 ### Changed
 - **llm-wiki plugin 0.2.0.** This is a change to the plugin assets only. The plugin comes from `main`
   through `/plugin marketplace update pdf2wiki`, not through a PyPI release.
@@ -1257,7 +1259,8 @@ Six MEDIUM findings from the same scan:
 - Full documentation set under `docs/` (Diátaxis: tutorials, how-to, reference, explanation) plus an
   arc42/C4 architecture overview.
 
-[Unreleased]: https://github.com/Sevthered/pdf2wiki/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/Sevthered/pdf2wiki/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Sevthered/pdf2wiki/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/Sevthered/pdf2wiki/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/Sevthered/pdf2wiki/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Sevthered/pdf2wiki/compare/v0.4.0...v0.4.1

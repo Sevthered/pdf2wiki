@@ -25,6 +25,7 @@ because the OSS pre-signed upload URL is signed with NO Content-Type header, and
 MINERU_API_TOKEN, then a token_file; it is never written to disk or logged.
 """
 
+import contextlib
 import glob
 import json
 import os
@@ -39,6 +40,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .. import bookmeta
+from ..slug import check_slug
 
 
 class CloudError(RuntimeError):
@@ -78,13 +80,35 @@ def _require_https(u: str, what: str) -> str:
     return u
 
 
+# Limits for the result of one cloud pass. A real book is far below each of them: the ZIP holds the
+# Markdown, the JSON sidecars and the page images. They stop a broken or hostile response from
+# filling the memory (the download) or the disk (the extraction).
+MAX_DOWNLOAD_BYTES = 2 * 1024**3
+MAX_UNZIPPED_BYTES = 8 * 1024**3
+MAX_MEMBERS = 100_000
+
+
 def _safe_extract(zbytes: bytes, dest_dir: str) -> None:
     """Extract a mineru.net result ZIP, rejecting any member whose path escapes dest_dir (zip-slip).
     The archive is downloaded from a server-supplied URL — untrusted input (Unsafe-Consumption-of-APIs);
-    `extractall` on a `../`-prefixed or absolute member would otherwise overwrite arbitrary files."""
-    os.makedirs(dest_dir, exist_ok=True)
-    dest_real = os.path.realpath(dest_dir)
+    `extractall` on a `../`-prefixed or absolute member would otherwise overwrite arbitrary files.
+
+    The member count and the sum of the declared sizes are checked before anything is written.
+    The declared size is a safe bound: `zipfile` never reads more than it for a member, and a member
+    with more data fails its CRC check."""
     with zipfile.ZipFile(BytesIO(zbytes)) as z:
+        infos = z.infolist()
+        if len(infos) > MAX_MEMBERS:
+            raise CloudError(
+                f"refusing a result zip with {len(infos)} members (limit {MAX_MEMBERS})"
+            )
+        total = sum(i.file_size for i in infos)
+        if total > MAX_UNZIPPED_BYTES:
+            raise CloudError(
+                f"refusing a result zip of {total} bytes uncompressed (limit {MAX_UNZIPPED_BYTES})"
+            )
+        os.makedirs(dest_dir, exist_ok=True)
+        dest_real = os.path.realpath(dest_dir)
         for name in z.namelist():
             target = os.path.realpath(os.path.join(dest_dir, name))
             if target != dest_real and not target.startswith(dest_real + os.sep):
@@ -92,6 +116,27 @@ def _safe_extract(zbytes: bytes, dest_dir: str) -> None:
                     f"refusing to extract unsafe zip member '{name}' (escapes {dest_dir})"
                 )
         z.extractall(dest_dir)
+
+
+def _read_capped(resp: Any, limit: int, what: str) -> bytes:
+    """Read a streamed response body, refusing it past `limit` bytes. A declared Content-Length
+    above the limit is refused before the body is read. The response is closed in every case."""
+    try:
+        declared = resp.headers.get("Content-Length")
+        # isdigit() alone accepts '²', which int() refuses: a malformed header is ignored
+        if declared and declared.isascii() and declared.isdigit() and int(declared) > limit:
+            raise CloudError(f"refusing {what}: {declared} bytes declared (limit {limit})")
+        buf = bytearray()
+        for chunk in resp.iter_content(chunk_size=1024 * 1024):
+            buf += chunk
+            if len(buf) > limit:
+                raise CloudError(f"refusing {what}: more than {limit} bytes")
+        # bytes, not the bytearray: BytesIO shares a bytes object but copies a bytearray, so the
+        # two copies exist only for this return, not for the whole extraction
+        return bytes(buf)
+    finally:
+        with contextlib.suppress(Exception):
+            resp.close()
 
 
 def _retry(
@@ -369,18 +414,26 @@ def _run_cloud_pass(
     def _download() -> Any:  # requests is Any-typed at the _requests() boundary
         requests = _requests()
         try:
-            resp = requests.get(zip_url, timeout=300)
+            resp = requests.get(zip_url, timeout=300, stream=True)
         except requests.RequestException as e:
             raise CloudError(
                 f"result download from {_redact_url(zip_url)} failed ({model_version}): {e}",
                 transient=True,
             ) from e
         if resp.status_code != 200:
+            with contextlib.suppress(Exception):
+                resp.close()
             raise CloudError(
                 f"result download -> HTTP {resp.status_code} ({model_version})",
                 transient=_transient_status(resp.status_code),
             )
-        return resp.content
+        try:
+            return _read_capped(resp, MAX_DOWNLOAD_BYTES, f"the result zip ({model_version})")
+        except requests.RequestException as e:  # the connection broke while the body streamed
+            raise CloudError(
+                f"result download from {_redact_url(zip_url)} failed ({model_version}): {e}",
+                transient=True,
+            ) from e
 
     zbytes = _retry("download", _download, tries=c.retries, base_delay=c.retry_base_delay, say=say)
     _safe_extract(zbytes, dest_dir)
@@ -393,7 +446,8 @@ def _check_pages(pdf_path: str, max_pages: int) -> int:
     import pymupdf
 
     try:
-        pages = int(pymupdf.open(pdf_path).page_count)
+        with pymupdf.open(pdf_path) as doc:
+            pages = int(doc.page_count)
     except Exception as e:
         raise CloudError(f"cannot open PDF '{pdf_path}': {e}") from e
     if pages > max_pages:
@@ -418,9 +472,11 @@ def convert_book_cloud(
     Accepts the cloud's `full.md` verbatim. Output: <out_root>/<slug>/<slug>.md plus images/ — the same
     layout the local converter produces (mineru.net already emits `![](images/<hash>.jpg)` refs).
     For dual-backend merge quality see convert_book_cloud_merge (`--cloud-model merge`).
+    Raises InvalidSlugError, before any work, for a slug that is not one safe folder name.
     """
     from ..config import load_config
 
+    check_slug(slug, "slug")  # before the upload, and before any folder is made under out_root
     cfg = cfg or load_config()
     c = cfg.mineru_cloud
     model_version = model_version or c.model_version
@@ -495,7 +551,9 @@ def convert_book_cloud_merge(
     base-driven merge. Returns (ok, log_text). GPU-less, no local MinerU — full dual-backend quality
     (clean code from pipeline tokens, indentation/tables/Mermaid from vlm). See
     decision-pdf2wiki-cloud-dual-merge / research/2026-07-23-cloud-dual-merge-architecture.
+    Raises InvalidSlugError, before any work, for a slug that is not one safe folder name.
     """
+    check_slug(slug, "slug")  # before the upload, and before any folder is made under out_root
     import pymupdf
 
     from ..config import load_config
@@ -548,7 +606,8 @@ def convert_book_cloud_merge(
             say(f"watermark(s) auto-detected: {[w[:50] for w in wm]}")
         final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2)
 
-        toc_l1 = toc_level1(pymupdf.open(pdf_path))  # PDF is local (we uploaded it) → ToC available
+        with pymupdf.open(pdf_path) as doc:  # PDF is local (we uploaded it) → ToC available
+            toc_l1 = toc_level1(doc)
         if toc_l1:
             final, toc_stats = normalize_chapters_from_toc(final, toc_l1)
             say(f"chapter normalize from ToC: {toc_stats}")

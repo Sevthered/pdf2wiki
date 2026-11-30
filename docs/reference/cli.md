@@ -18,6 +18,14 @@ The project file wins. See [configuration](configuration.md).
 exceptions are `convert` and `qa`, whose purpose is to produce new artifacts in their own output
 directories — they never modify existing files in place.
 
+## Names that become paths
+
+`convert --name`, the `qa sample` run name, and the `slug` and `domain` of a `batch` books file each
+name a folder. Each one must start with an ASCII letter or digit. It can then hold
+only ASCII letters, digits, `.`, `_` and `-`, and it cannot hold `..`. It can have at most 100
+characters. Another value, such as `../x` or `a/b`, stops the command with exit code 2 before it
+writes a file. `phase5 --book` is free text, because pdf2wiki changes it into a file name.
+
 ## `convert`
 
 Convert one PDF into merged Markdown with the [dual-pass pipeline](../explanation/how-the-merge-works.md).
@@ -30,7 +38,7 @@ pdf2wiki convert <pdf> --name <slug> [--out DIR]
 | Argument | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `pdf` | yes | — | Path to the source PDF (local mode), or a filename under the remote `books_dir` when `--remote` is used. |
-| `--name` | yes | — | Output slug. It names the output folder and the `.md` file. |
+| `--name` | yes | — | Output slug. It names the output folder and the `.md` file. See the [name rule](#names-that-become-paths). |
 | `--out` | no | `convert.out_root` (`~/pdf2wiki/out`) | Output root. The book lands in `<out>/<slug>/`. |
 | `--remote` | no | `remote.host` from config | SSH host to run the *whole* conversion on (experimental — see [configure a remote GPU host](../how-to/set-up-remote-gpu.md)). |
 | `--hybrid-server-url` | no | `mineru.hybrid_server_url` from config | Offload **only** the hybrid VLM pass to a BYO OpenAI-compatible MinerU server. The pipeline pass stays local (runs on CPU). Preserves `--effort` (Mermaid/chart transcription). See [offload the hybrid pass](../how-to/offload-hybrid-to-a-server.md). |
@@ -205,7 +213,7 @@ pdf2wiki qa sample <pdf> <name> [-n PAGES] [--seed SEED] [--dpi DPI] [--qa-root 
 | Argument | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `pdf` | yes | — | Source PDF. |
-| `name` | yes | — | QA run name (names the QA subfolder). |
+| `name` | yes | — | QA run name (names the QA subfolder). The [name rule](#names-that-become-paths) applies. |
 | `-n`, `--pages` | no | `qa.pages` (`20`) | Number of pages to sample. |
 | `--seed` | no | `qa.seed` (`42`) | RNG seed (reproducible sampling). |
 | `--dpi` | no | `qa.dpi` (`140`) | PNG render resolution. |
@@ -258,8 +266,9 @@ its first line. The page is the 1-based page of the PDF that was converted. For 
 page `p1` is the sample page `s00`. The file name of the PNG and `mapping.json` give the original
 page.
 
-The exit code is `0`. A path that pdf2wiki cannot read, or a `blocks.json` that is not valid JSON,
-stops the command with a Python traceback and exit code `1`.
+A path that pdf2wiki cannot read gives an `error:` line. A file that is not a JSON list of block
+objects gives the same result. The command still reports the other files. The exit code is `2` if
+one file failed, else `0`.
 
 ## `doctor`
 

@@ -10,15 +10,22 @@ import os
 import random
 from typing import Any
 
+from ..slug import check_slug
+
 
 def sample_pages(
     pdf_path: str, name: str, qa_root: str, n: int = 20, seed: int = 42, dpi: int = 140
 ) -> dict[str, Any]:
     import pymupdf  # lazy: keep import cost out of CLI startup
 
+    check_slug(name, "QA run name")
     qa = os.path.join(os.path.expanduser(qa_root), name)
     os.makedirs(os.path.join(qa, "pages"), exist_ok=True)
-    d = pymupdf.open(pdf_path)
+    with pymupdf.open(pdf_path) as d, pymupdf.open() as sample:
+        return _sample(d, sample, name, qa, n, seed, dpi)
+
+
+def _sample(d: Any, sample: Any, name: str, qa: str, n: int, seed: int, dpi: int) -> dict[str, Any]:
     random.seed(seed)
     # avoid front/back matter: sample from 5%..95% of the book
     lo, hi = int(d.page_count * 0.05), int(d.page_count * 0.95)
@@ -29,7 +36,6 @@ def sample_pages(
     n = min(n, hi - lo)  # never ask for more pages than the window holds
     pages = sorted(random.sample(range(lo, hi), n))
 
-    sample = pymupdf.open()
     mapping = []
     for i, pg in enumerate(pages):
         sample.insert_pdf(d, from_page=pg, to_page=pg)

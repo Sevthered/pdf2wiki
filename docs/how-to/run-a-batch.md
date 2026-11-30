@@ -20,8 +20,13 @@ domain = "distributed-systems"
 ```
 
 `pdf` and `slug` are required. `domain` is optional. When set (and you use `--vault`), it becomes a
-subfolder under the vault. In [remote mode](set-up-remote-gpu.md), `pdf` is a filename under the remote
-`books_dir`, not a local path.
+subfolder under the vault. In [remote mode](set-up-remote-gpu.md), `pdf` is a filename under the
+remote `books_dir`, not a local path.
+
+The `slug` and the `domain` must each be one folder name. Use ASCII letters, digits, `.`, `_` and `-`,
+with a letter or a digit first, and no `..`. If one entry breaks this rule, the batch stops with exit
+code 2 before it converts a book. Each `slug` must also be unique in the file, with no regard to case.
+See [names that become paths](../reference/cli.md#names-that-become-paths).
 
 ## Run it
 

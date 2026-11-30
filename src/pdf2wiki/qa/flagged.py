@@ -23,30 +23,34 @@ def flagged_report(blocks_path: str, name: str | None = None) -> dict[str, Any]:
     """
     path = os.path.expanduser(blocks_path)
     with open(path, encoding="utf-8") as f:
-        blocks = [Block.from_dict(b) for b in json.load(f)]
+        try:
+            data = json.load(f)
+        except RecursionError as e:  # nested too deep for the parser: bad data, not a pdf2wiki bug
+            raise ValueError("not a blocks.json: the JSON is nested too deeply") from e
+    if not isinstance(data, list) or not all(isinstance(b, dict) for b in data):
+        raise ValueError("not a blocks.json: the file must hold a JSON list of block objects")
+    blocks = [Block.from_dict(b) for b in data]
     name = name or os.path.basename(os.path.dirname(os.path.abspath(path)))
 
     code_blocks = 0
     flagged: list[dict[str, Any]] = []
-    for b in blocks:
-        if b.type != "code":
-            continue
-        code_blocks += 1
-        if b.code_flag:
-            flag = "diverged"
-        elif b.indent_flag:
-            flag = "indent"
-        else:
-            continue
-        snippet = next((ln.strip() for ln in b.code_body.splitlines() if ln.strip()), "")[:80]
-        flagged.append(
-            {
-                "page": b.abs_page + 1,
-                "lang": b.sub_type,
-                "flag": flag,
-                "snippet": snippet,
-            }
-        )
+    for i, b in enumerate(blocks):
+        # a field of the wrong type (`"abs_page": null`, `1e400`) is bad data: say which block
+        try:
+            if b.type != "code":
+                continue
+            code_blocks += 1
+            if b.code_flag:
+                flag = "diverged"
+            elif b.indent_flag:
+                flag = "indent"
+            else:
+                continue
+            snippet = next((ln.strip() for ln in b.code_body.splitlines() if ln.strip()), "")[:80]
+            entry = {"page": b.abs_page + 1, "lang": b.sub_type, "flag": flag, "snippet": snippet}
+        except (KeyError, TypeError, ValueError, OverflowError) as e:
+            raise ValueError(f"not a blocks.json: block {i}: {type(e).__name__}: {e}") from e
+        flagged.append(entry)
 
     flagged.sort(key=lambda e: e["page"])
     return {

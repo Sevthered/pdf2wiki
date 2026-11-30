@@ -32,6 +32,7 @@ from typing import Any
 
 from .executor import LocalExecutor, SSHExecutor
 from .phase5 import residue_lines, run_chain, xref
+from .slug import InvalidSlugError, check_slug
 
 
 def _breaker_trips(ex: LocalExecutor | SSHExecutor, consec: int, threshold: int) -> bool:
@@ -67,9 +68,22 @@ def load_books(books_toml: str) -> list[dict[str, Any]]:
     with open(books_toml, "rb") as f:
         data = tomllib.load(f)
     books: list[dict[str, Any]] = data.get("book", [])
+    seen: set[str] = set()
     for b in books:
         if "pdf" not in b or "slug" not in b:
             raise ValueError(f"each [[book]] needs `pdf` and `slug`: {b}")
+        # both become path segments: <stage>/<slug>/, <vault>/<domain>/<slug>/, the remote out root
+        check_slug(b["slug"], f"slug in {books_toml}")
+        if b.get("domain", ""):
+            check_slug(b["domain"], f"domain of {b['slug']!r} in {books_toml}")
+        # the manifest is keyed by slug: a second book with the same slug would be skipped as done.
+        # casefold: on a case-insensitive file system (macOS APFS) `Go` and `go` share one folder
+        key = b["slug"].casefold()
+        if key in seen:
+            raise InvalidSlugError(
+                f"slug {b['slug']!r} is used by more than one book in {books_toml}"
+            )
+        seen.add(key)
     return books
 
 
@@ -87,6 +101,8 @@ def run_batch(
 
     `links` is the `phase5 --links` style for every book. A book already `done` is skipped as
     always, so a new style does not link it again: `pdf2wiki link` does that for a book folder."""
+    # first: a bad books file stops the run before the stage folder exists or ssh is contacted
+    books = load_books(books_toml)
     stage = os.path.expanduser(stage_dir)
     os.makedirs(stage, exist_ok=True)
     manifest_path = os.path.join(stage, "manifest.json")
@@ -125,7 +141,6 @@ def run_batch(
         ex = LocalExecutor()
     ex.check()  # fail fast before touching any book
 
-    books = load_books(books_toml)
     attempted = 0
     consec = 0  # consecutive failures, for the circuit breaker
     threshold = cfg.remote.max_consec_fail

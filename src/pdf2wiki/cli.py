@@ -202,6 +202,11 @@ def _cmd_phase5(a: argparse.Namespace, cfg: Any) -> int:
     print(f"chapter_split: {cs['boundaries']} boundaries")
     for i, t in enumerate(cs["titles"], 1):
         print(f"  {i:2d}. {t}")
+    if cs["stale"]:
+        verb = "removed" if a.apply else "would remove"
+        print(f"  {verb} {len(cs['stale'])} stale chapter file(s) of an earlier split:")
+        for path in cs["stale"]:
+            print(f"    {os.path.basename(path)}")
     bi = report["book_index"]
     meta, how = bi["meta"], bi["meta"]["sources"]
     found = [

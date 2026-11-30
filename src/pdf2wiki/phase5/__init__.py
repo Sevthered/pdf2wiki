@@ -220,8 +220,14 @@ def run_chain(
             pf.content = linked[os.path.basename(pf.path)]
     index = book_index.build(files, book, source_name or md_path, meta)
     index_error = None
+    # chapter files of an earlier split of this book that this split does not write (#147)
+    stale = chapter_split.stale_files(
+        os.path.dirname(files[0].path), [pf.path for pf in files], book
+    )
     if apply:
         chapter_split.write(files)
+        for path in stale:  # after the new files are on disk: a failed write keeps the old book
+            os.remove(path)
         if index is not None:
             # The index is an enrichment. Once the chapters are on disk, a failure here must not
             # fail the book: `batch` would mark it phase5_failed and convert it again on resume.
@@ -234,6 +240,7 @@ def run_chain(
         "boundaries": len(bounds),
         "titles": [t for _, t in bounds],
         "files": [f.path for f in files],
+        "stale": stale,  # removed with apply=True, else only listed
     }
     report["book_index"] = {
         "file": index[0] if index and index_error is None else None,

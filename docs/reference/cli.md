@@ -80,6 +80,11 @@ boundaries). The `book_index` line names the metadata source and each field foun
 `pdf_pages` line says how many chapters got a page range. With `--apply`, `phase5` also writes
 `<slug>-index.md` beside the chapter files. Exit code `0`.
 
+A new split can find other chapters than an earlier split. With `--apply`, `phase5` removes the
+chapter files of the earlier split that the new split does not write. A dry run lists them. A file
+is removed only if its name is `NN-<title>.md` and its frontmatter has `book: "<book>"` and
+`tags: [book]`. The book index page and all other files stay.
+
 ## `link`
 
 Link the cross-references in a folder of chapter files that exists, such as a book in a vault. It is

@@ -80,10 +80,14 @@ boundaries). The `book_index` line names the metadata source and each field foun
 `pdf_pages` line says how many chapters got a page range. With `--apply`, `phase5` also writes
 `<slug>-index.md` beside the chapter files. Exit code `0`.
 
-A new split can find other chapters than an earlier split. With `--apply`, `phase5` removes the
-chapter files of the earlier split that the new split does not write. A dry run lists them. A file
-is removed only if its name is `NN-<title>.md` and its frontmatter has `book: "<book>"` and
-`tags: [book]`. The book index page and all other files stay.
+A new split can find other chapters than an earlier split. With `--apply` and no `--out`, `phase5`
+removes the chapter files of the earlier split that the new split does not write. A dry run lists
+them. With `--out`, `phase5` only lists them, because a folder that you name (a vault, for example)
+can hold later edits.
+
+A file is stale only if its name is `NN-<title>.md` and its frontmatter has `book: "<book>"` and
+`tags: [book]`. The book index page and all other files stay. A file that `phase5` cannot remove
+gives a `⚠` line, and the exit code stays `0`.
 
 ## `link`
 

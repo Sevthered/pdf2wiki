@@ -24,6 +24,7 @@ before.
 import json
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -233,19 +234,35 @@ def stale_files(folder: str, planned: list[str], book: str) -> list[str]:
     """
     if not os.path.isdir(folder):
         return []
-    keep = {os.path.basename(p) for p in planned}
+    # NFC + casefold: on APFS or an SMB share, `05-Café.md` (NFC) can update a file stored as
+    # `05-cafe\u0301.md` (NFD). os.listdir returns the stored spelling, which must not look stale.
+    keep = {_name_key(os.path.basename(p)) for p in planned}
+    written = [p for p in planned if os.path.exists(p)]
     want = f"book: {yaml_str(book)}"
     index = slugify(book) + "-index.md"  # book_index.index_name; that module imports this one
     stale: list[str] = []
     for name in sorted(os.listdir(folder)):
         path = os.path.join(folder, name)
-        if name in keep or name == index or not _CHAPTER_NAME.fullmatch(name):
+        if _name_key(name) in keep or name == index or not _CHAPTER_NAME.fullmatch(name):
             continue
         if not os.path.isfile(path):
+            continue
+        if any(_same_file(path, w) for w in written):  # the file system maps the two names to one
             continue
         if _frontmatter_has(path, (want, "tags: [book]")):
             stale.append(path)
     return stale
+
+
+def _name_key(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _same_file(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def _frontmatter_has(path: str, lines: tuple[str, ...]) -> bool:

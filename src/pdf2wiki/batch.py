@@ -249,6 +249,7 @@ def run_batch(
                 source_name=os.path.basename(b["pdf"]),
                 apply=True,
                 links=links,
+                prune_stale=True,  # <work>/chapters is the batch's own folder (#147)
             )
         except Exception as e:
             print(f"  PHASE5 FAILED: {slug}: {e}")
@@ -340,15 +341,24 @@ def run_batch(
             entry["vault_path"] = dest
             # The vault is never cleaned (#147): its files may hold later edits. It only says
             # which chapter files of this book the new split did not write.
-            planned = report["chapter_split"]["files"]
-            stale = [os.path.basename(s) for s in chapter_split.stale_files(dest, planned, slug)]
-            if stale:
-                entry["vault_stale"] = stale
-                print(
-                    f"  {slug}: ⚠ {len(stale)} chapter file(s) in {dest} are from an earlier split:"
-                )
-                for name in stale:
-                    print(f"    {name}")
+            # A report again, so it must not decide the fate of a book that is now placed: the
+            # same guard as the residue report above (an unprintable `⚠` was measured there).
+            try:
+                planned = report["chapter_split"]["files"]
+                found = chapter_split.stale_files(dest, planned, slug)
+                stale = [os.path.basename(s) for s in found]
+                if stale:
+                    entry["vault_stale"] = stale
+                    print(
+                        f"  {slug}: ⚠ {len(stale)} chapter file(s) in {dest} are from an "
+                        "earlier split:"
+                    )
+                    for name in stale:
+                        print(f"    {name}")
+            except Exception as e:
+                with contextlib.suppress(Exception):
+                    msg = f"  {slug}: VAULT STALE REPORT UNPRINTABLE ({type(e).__name__})"
+                    print(msg.encode("ascii", "backslashreplace").decode("ascii"))
             print(f"  DONE {slug} -> {dest} ({entry['minutes']} min)")
         else:
             print(f"  DONE {slug} -> {os.path.join(work, 'chapters')} ({entry['minutes']} min)")

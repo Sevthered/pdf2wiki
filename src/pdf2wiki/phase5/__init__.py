@@ -132,6 +132,7 @@ def run_chain(
     apply: bool = False,
     pdf_path: str | None = None,
     links: str = "off",
+    prune_stale: bool = False,
 ) -> dict[str, Any]:
     """Run the full chain on md_path. With apply=False (dry-run), computes and reports every
     step in memory and writes NOTHING (the split step reports planned files only).
@@ -164,6 +165,11 @@ def run_chain(
     Cross-references: with `links` set to "obsidian" or "markdown", `xref` links "figure 6.2",
     "listing 4.1", "table 1.3", "section 2.3" and "chapter 5" across the planned chapter files
     before they are written. The default "off" leaves the text as it was.
+
+    `prune_stale` removes, with apply=True, the chapter files of an earlier split that this split
+    does not write (#147). Only a caller that owns the output folder sets it: `batch` for its work
+    folder, and the CLI for the default `<md dir>/chapters`. A folder that the user names, such as a
+    vault folder, can hold later edits, so its stale files are only listed in the report.
     """
     with open(md_path, encoding="utf-8") as f:
         md = f.read()
@@ -224,10 +230,19 @@ def run_chain(
     stale = chapter_split.stale_files(
         os.path.dirname(files[0].path), [pf.path for pf in files], book
     )
+    stale_errors: list[str] = []
+    removed = False
     if apply:
         chapter_split.write(files)
-        for path in stale:  # after the new files are on disk: a failed write keeps the old book
-            os.remove(path)
+        if prune_stale:
+            # after the new files are on disk: a failed write keeps the old book. Once they are,
+            # a failed removal must not fail the book (#147): it is reported, as the index is.
+            for path in stale:
+                try:
+                    os.remove(path)
+                except OSError as e:
+                    stale_errors.append(f"{os.path.basename(path)}: {type(e).__name__}: {e}")
+            removed = True
         if index is not None:
             # The index is an enrichment. Once the chapters are on disk, a failure here must not
             # fail the book: `batch` would mark it phase5_failed and convert it again on resume.
@@ -240,7 +255,9 @@ def run_chain(
         "boundaries": len(bounds),
         "titles": [t for _, t in bounds],
         "files": [f.path for f in files],
-        "stale": stale,  # removed with apply=True, else only listed
+        "stale": stale,  # chapter files of an earlier split that this split does not write
+        "stale_removed": removed,  # True only with apply=True and prune_stale=True
+        "stale_errors": stale_errors,
     }
     report["book_index"] = {
         "file": index[0] if index and index_error is None else None,

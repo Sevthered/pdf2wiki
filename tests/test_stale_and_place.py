@@ -159,3 +159,66 @@ def test_a_failed_image_copy_marks_the_book_and_the_batch_continues(tmp_path, mo
     manifest = batch.run_batch(_books_toml(tmp_path, 2), _cfg(tmp_path), str(tmp_path / "stage"))
     assert manifest["book-0"]["status"] == "place_failed"
     assert manifest["book-1"]["status"] == "done"
+
+
+def test_stale_files_never_lists_a_planned_name_in_another_unicode_form_or_case(tmp_path):
+    import unicodedata
+
+    d = tmp_path / "chapters"
+    d.mkdir()
+    nfd = unicodedata.normalize("NFD", "05-café.md")
+    (d / nfd).write_text(_chapter("bk"))
+    (d / "06-Upper.md").write_text(_chapter("bk"))
+    planned = [str(d / unicodedata.normalize("NFC", "05-café.md")), str(d / "06-upper.md")]
+    assert chapter_split.stale_files(str(d), planned, "bk") == []
+
+
+def test_phase5_with_an_out_folder_lists_stale_files_and_removes_nothing(tmp_path, capsys):
+    # an --out folder (a vault, for example) can hold later edits (#147 review)
+    md = _md(tmp_path)
+    out = tmp_path / "vault-book"
+    assert cli.main(["phase5", str(md), "--book", "bk", "--out", str(out), "--apply"]) == 0
+    md.write_text(ONE_CHAPTER, encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main(["phase5", str(md), "--book", "bk", "--out", str(out), "--apply"]) == 0
+    assert "found (not removed" in capsys.readouterr().out
+    names = sorted(p.name for p in out.glob("0*.md"))
+    assert "01-chapter-1-beginnings.md" in names and "02-chapter-2-endings.md" in names  # kept
+
+
+def test_a_stale_file_that_cannot_be_removed_does_not_fail_phase5(tmp_path, monkeypatch, capsys):
+    md = _md(tmp_path)
+    assert cli.main(["phase5", str(md), "--book", "bk", "--apply"]) == 0
+    md.write_text(ONE_CHAPTER, encoding="utf-8")
+    capsys.readouterr()
+
+    def denied(path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("pdf2wiki.phase5.os.remove", denied)
+    assert cli.main(["phase5", str(md), "--book", "bk", "--apply"]) == 0
+    assert "could not remove" in capsys.readouterr().out
+
+
+def test_a_failing_vault_stale_report_still_marks_the_book_done(tmp_path, monkeypatch):
+    import builtins
+
+    monkeypatch.setattr(batch, "LocalExecutor", FakeLocal)
+    vault = tmp_path / "v"
+    for i in (0, 1):
+        dest = vault / "d" / f"book-{i}"
+        dest.mkdir(parents=True)
+        (dest / "09-old.md").write_text(_chapter(f"book-{i}"))
+    real_print = builtins.print
+
+    def cp1252_print(*a, **k):  # a stdout that cannot encode the warning sign
+        if any("earlier split" in str(x) for x in a):
+            raise UnicodeEncodeError("cp1252", "\u26a0", 0, 1, "character maps to <undefined>")
+        return real_print(*a, **k)
+
+    monkeypatch.setattr(builtins, "print", cp1252_print)
+    manifest = batch.run_batch(
+        _books_toml(tmp_path, 2), _cfg(tmp_path), str(tmp_path / "stage"), vault=str(vault)
+    )
+    assert manifest["book-0"]["status"] == "done"
+    assert manifest["book-1"]["status"] == "done"

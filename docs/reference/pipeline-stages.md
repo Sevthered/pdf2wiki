@@ -59,7 +59,7 @@ metadata. After phase5, images are linked into `chapters/images/` so relative re
 | `convert_failed` | The conversion returned non-zero (a MinerU pass failed or the coverage gate hard-stopped). |
 | `fetch_failed` | The converted `.md` could not be pulled back (remote scp failure). |
 | `phase5_failed` | Post-processing raised. |
-| `place_failed` | The copy of the images into `chapters/`, or the copy into the vault, failed (for example a full disk). Carries `error_class` `place` and `error`. |
+| `place_failed` | The copy of the images into `chapters/`, or the copy into the vault, failed (for example a full disk). Carries `error_class` `place` and `error`. The vault folder can be incomplete. A new run converts the book again, and the cached MinerU or cloud passes make that fast. |
 | `done` | Converted, post-processed, and (if configured) placed. Carries `domain`, `minutes`, and optionally `vault_path`, `links` and `vault_stale`. A book without `links` was not linked by the batch. `vault_stale` lists the chapter files in the vault folder that the new split did not write. pdf2wiki does not remove them, because vault files can hold later edits. |
 
 A single book's failure never aborts the run — the batch continues to the next book. See

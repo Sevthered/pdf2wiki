@@ -60,6 +60,10 @@ All notable changes to this project are documented here. The format is based on
 - **`batch` refuses a duplicate slug (#149).** Before, the second book with the same slug was
   skipped as "already done", with no message. The check ignores case, because `Go` and `go` are one
   folder on macOS.
+- **A local `batch` converts with its own config (#144).** Before, `batch` did not give the config
+  to the converter, so `convert_book` loaded the default config files again. The settings of an
+  explicit `--config` file were lost for each book: the MinerU binary, the effort, the hybrid server
+  and the segment size. A remote batch is not affected, because the host uses its own config.
 - **The security assurance case cites code by function name (#159).** Its line numbers were out of
   date.
 

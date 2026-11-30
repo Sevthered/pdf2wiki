@@ -34,7 +34,7 @@ def test_convert_exception_marks_failed_and_continues(tmp_path, monkeypatch):
         def check(self):
             pass
 
-        def convert(self, pdf, slug, out_root, timeout):
+        def convert(self, pdf, slug, out_root, timeout, cfg=None):
             raise subprocess.TimeoutExpired(cmd="mineru", timeout=1)  # the real abort path
 
         def fetch(self, slug, out_root, work):
@@ -54,7 +54,7 @@ def test_fetch_exception_marks_failed_and_continues(tmp_path, monkeypatch):
         def check(self):
             pass
 
-        def convert(self, pdf, slug, out_root, timeout):
+        def convert(self, pdf, slug, out_root, timeout, cfg=None):
             return True, "ok"
 
         def fetch(self, slug, out_root, work, timeout=None):
@@ -108,7 +108,7 @@ def test_circuit_breaker_aborts_when_executor_dies_midbatch(tmp_path, monkeypatc
             if self.checks > 1:  # start preflight ok; mid-batch re-probe finds it dead
                 raise Exception("host down")
 
-        def convert(self, pdf, slug, out_root, timeout):
+        def convert(self, pdf, slug, out_root, timeout, cfg=None):
             raise subprocess.TimeoutExpired(cmd="x", timeout=1)
 
         def fetch(self, *a, **k):
@@ -131,7 +131,7 @@ def test_no_breaker_when_executor_stays_healthy(tmp_path, monkeypatch):
         def check(self):
             pass  # always healthy
 
-        def convert(self, pdf, slug, out_root, timeout):
+        def convert(self, pdf, slug, out_root, timeout, cfg=None):
             return False, "FAILED coverage"  # ok=False content failure
 
         def fetch(self, *a, **k):
@@ -200,3 +200,22 @@ def test_cmd_batch_link_style_comes_from_the_config_and_the_flag_wins(monkeypatc
     assert seen["links"] == "off"
     assert cli.main(["batch", "books.toml"]) == 0  # no config file: the default is off
     assert seen["links"] == "off"
+
+
+def test_local_batch_hands_its_config_to_the_converter(tmp_path, monkeypatch):
+    # #144: a local batch must convert with the --config it was given, not reload the defaults
+    seen = []
+
+    class FakeEx:
+        def check(self):
+            pass
+
+        def convert(self, pdf, slug, out_root, timeout, cfg=None):
+            seen.append(cfg)
+            return False, "stop here"
+
+    monkeypatch.setattr(batch, "LocalExecutor", FakeEx)
+    cfg = load_config()
+    cfg.mineru.binary = "/opt/other/mineru"
+    batch.run_batch(_books_toml(tmp_path), cfg, str(tmp_path / "stage"), remote=None)
+    assert seen and all(c is cfg for c in seen)

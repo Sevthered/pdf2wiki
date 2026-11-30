@@ -21,8 +21,9 @@ markers.
 `<out_root>` defaults to `~/pdf2wiki/out` (config `[convert] out_root`, or `--out`). The `base_*` and
 `hy_*` directories are the MinerU pass caches. Their `.done` sentinels drive
 [resumability](pipeline-stages.md#stage-1--convert-pdf2wiki-convert). A `.done` is a JSON key (PDF
-hash, pass kind, arguments, pages). Do not edit it. To make a pass run again, delete its folder. A
-`<pass>.new` folder holds a pass that runs again, or the output of a pass that failed. The next run
+hash, pass kind, arguments, pages). Do not edit it. To make a pass run again, delete its folder.
+
+A `<pass>.new` folder holds a pass that runs again, or the output of a pass that failed. The next run
 uses it, swaps it in or clears it.
 
 ## After phase5

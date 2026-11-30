@@ -129,15 +129,28 @@ def _pdf_sha256(path: str) -> str:
     return h.hexdigest()
 
 
-def _recorded_sha256(marker: str) -> str | None:
-    """The PDF hash in a `.done` marker, or None for an old marker (`ok`) or an unreadable one."""
+def _settings_sha256(settings: dict[str, Any]) -> str:
+    """A stable hash of the request settings of a cloud pass."""
+    return hashlib.sha256(json.dumps(settings, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _read_marker(marker: str) -> str | tuple[str, str] | None:
+    """Read a `.done` marker of a cloud pass.
+
+    Returns `"legacy"` for the exact `ok` of pdf2wiki 0.4.3 and earlier, the pair (PDF hash,
+    settings hash) for a current marker, and None for anything else: an empty file (a crash
+    between open and write), a damaged file or an unreadable one. None is never trusted.
+    """
     try:
         with open(marker, encoding="utf-8") as f:
-            words = f.read().split()
+            text = f.read()
     except (OSError, UnicodeDecodeError):
         return None
-    if len(words) == 2 and words[0] == "sha256":
-        return words[1]
+    if text.strip() == "ok":
+        return "legacy"
+    words = text.split()
+    if len(words) == 4 and words[0] == "sha256" and words[2] == "settings":
+        return (words[1], words[3])
     return None
 
 
@@ -340,7 +353,17 @@ def _run_cloud_pass(
     # if it and the extracted artifacts are already present (Idempotent-Message-Handling: check before
     # doing work). Cheap and avoids re-uploading + re-paying for a pass that already succeeded.
     done_marker = os.path.join(dest_dir, ".done")
+    # The cache key (#146): the PDF that was uploaded and every request setting that changes the
+    # result. A pass is reused only when both are the same.
+    settings: dict[str, Any] = {
+        "model_version": model_version,
+        "enable_formula": True,
+        "enable_table": True,
+        "language": c.language,
+        "extra_formats": list(c.extra_formats),
+    }
     digest = _pdf_sha256(pdf_path) if os.path.exists(pdf_path) else None
+    key = (digest, _settings_sha256(settings)) if digest else None
     existing = (
         glob.glob(f"{dest_dir}/full.md")
         + glob.glob(f"{dest_dir}/*/full.md")
@@ -348,27 +371,31 @@ def _run_cloud_pass(
         + glob.glob(f"{dest_dir}/*/*_content_list.json")
     )
     if os.path.exists(done_marker) and existing:
-        recorded = _recorded_sha256(done_marker)
-        if recorded is None:  # a marker from pdf2wiki 0.4.3 or earlier: "ok", no hash
+        recorded = _read_marker(done_marker)
+        if recorded == "legacy":  # written by pdf2wiki 0.4.3 or earlier: exactly "ok", no hash
             say(
                 f"[{model_version}] reusing cached cloud pass in {dest_dir} (.done has no PDF hash, "
                 "so pdf2wiki cannot check that it is the same PDF — delete the folder to force a "
                 "new pass)"
             )
             return dest_dir
-        if recorded == digest:
+        if key is not None and recorded == key:
             say(
                 f"[{model_version}] reusing cached cloud pass in {dest_dir} (.done present, same "
-                "PDF) — no re-upload"
+                "PDF and settings) — no re-upload"
             )
             return dest_dir
-        if digest is None:  # never delete a paid pass because the PDF path is wrong
+        if key is None:  # never delete a paid pass because the PDF path is wrong
             raise CloudError(f"cannot read PDF '{pdf_path}' to compare it with the cached pass")
-        # #146: a new edition under the same slug must not get the result of the old PDF
-        say(
-            f"[{model_version}] the PDF changed since the cached pass in {dest_dir} — running it again"
-        )
-        shutil.rmtree(dest_dir)
+        why = "the PDF or the request settings changed" if recorded else ".done is not valid"
+        say(f"[{model_version}] {why} since the cached pass in {dest_dir} — running it again")
+    if os.path.lexists(dest_dir):
+        # a stale pass, or a pass that stopped before `.done`: clear it BEFORE the upload, so a
+        # failure here costs no paid pass and no download
+        try:
+            shutil.rmtree(dest_dir)
+        except OSError as e:
+            raise CloudError(f"cannot clear the cached pass folder {dest_dir}: {e}") from e
 
     _require_https(c.base_url, "API base")
     say(
@@ -377,15 +404,9 @@ def _run_cloud_pass(
     )
 
     # Step 1: request a pre-signed upload URL for this file (retry transient network/5xx).
-    body: dict[str, Any] = {
-        "files": [{"name": name, "is_ocr": False}],
-        "model_version": model_version,
-        "enable_formula": True,
-        "enable_table": True,
-        "language": c.language,
-    }
-    if c.extra_formats:
-        body["extra_formats"] = list(c.extra_formats)
+    body: dict[str, Any] = {"files": [{"name": name, "is_ocr": False}], **settings}
+    if not body["extra_formats"]:
+        del body["extra_formats"]  # the API body is unchanged: the key is sent only when set
     sub = _retry(
         "submit",
         lambda: _api(f"{c.base_url}/file-urls/batch", token, method="POST", body=body),
@@ -477,13 +498,12 @@ def _run_cloud_pass(
             ) from e
 
     zbytes = _retry("download", _download, tries=c.retries, base_delay=c.retry_base_delay, say=say)
-    if os.path.isdir(dest_dir):  # a pass that stopped before `.done` may have left files: not ours
-        shutil.rmtree(dest_dir)
     _safe_extract(zbytes, dest_dir)
+    pdf_hash, settings_hash = key or (_pdf_sha256(pdf_path), _settings_sha256(settings))
     with open(done_marker, "w", encoding="utf-8") as f:
-        # mark complete only after a successful extract — guards partial reuse. The hash is of the
-        # PDF that was uploaded, so a later run can tell a new PDF from the same one (#146)
-        f.write(f"sha256 {digest or _pdf_sha256(pdf_path)}\n")
+        # mark complete only after a successful extract — guards partial reuse. The key lets a
+        # later run tell a new PDF or new settings from the same ones (#146)
+        f.write(f"sha256 {pdf_hash}\nsettings {settings_hash}\n")
     return dest_dir
 
 
@@ -541,6 +561,14 @@ def convert_book_cloud(
         if os.path.isdir(work):
             bookmeta.clear_sidecars(work)  # never leave an earlier run's sidecars beside the new md
         say(f"single cloud pass ({pages}p, model_version={model_version})")
+        if os.path.exists(os.path.join(work, "_cloud", ".done")):
+            # 0.4.3 and earlier cached every single pass here, whatever the model: its model is
+            # unknown, so it cannot be used for this run (#146)
+            say(
+                f"note: {work}/_cloud holds a cloud pass from pdf2wiki 0.4.3 or earlier. Its model "
+                "is unknown, so pdf2wiki does not use it. Delete that folder when you no longer "
+                "need it."
+            )
         # one folder per model (#146): a `vlm` run must not reuse a cached `pipeline` pass. The
         # names match the merge passes, so a single pass and a merge share a pass of one model.
         pass_dir = _run_cloud_pass(
@@ -651,14 +679,10 @@ def convert_book_cloud_merge(
             say,
             timeout=timeout,
         )
-        hyb_dir = _run_cloud_pass(
-            pdf_path, "vlm", token, cfg, os.path.join(work, "_cloud_vlm"), say, timeout=timeout
-        )
-
         base = _load_cloud_content_list(base_dir)  # code tokens (byte-clean, flat)
-        hybrid = _load_cloud_content_list(hyb_dir)  # indentation + tables/Mermaid (corrupts code)
 
-        # the same coverage gate as the local merge (#150): no page with real text may be lost
+        # the same coverage gate as the local merge (#150): no page with real text may be lost.
+        # It needs the pipeline pass only, so it runs before the paid vlm pass, as on the local path
         gaps = coverage_gaps(pdf_path, 0, pages - 1, base)
         covered = len({b.get("abs_page") for b in base})
         say(f"coverage: {covered}/{pages} pages produced blocks; text-bearing gaps={len(gaps)}")
@@ -667,6 +691,11 @@ def convert_book_cloud_merge(
                 f"FAILED coverage: {len(gaps)} text-bearing page(s) produced no blocks: {gaps} — "
                 "the cloud pipeline pass dropped them; investigate before trusting output."
             )
+
+        hyb_dir = _run_cloud_pass(
+            pdf_path, "vlm", token, cfg, os.path.join(work, "_cloud_vlm"), say, timeout=timeout
+        )
+        hybrid = _load_cloud_content_list(hyb_dir)  # indentation + tables/Mermaid (corrupts code)
 
         wm = detect_watermarks(base, pages)
         if wm:

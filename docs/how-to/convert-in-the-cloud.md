@@ -121,11 +121,15 @@ extra_formats = ["latex"]            # optional; e.g. LaTeX for formula-heavy bo
 - **Math not yet validated on this path.** The `equation` LaTeX field has not been fidelity-checked
   through the cloud. For formula-heavy books try `extra_formats = ["latex"]` and **verify the output**.
 - **No automatic chunking.** Split a book over the per-file page cap by hand before you upload it.
-- **A finished pass is cached.** Each model has its own folder: `<out>/<slug>/_cloud_<model>/`. A
-  run with the same PDF and the same model uses the cached pass and uploads nothing. The `.done`
-  file of the pass holds the SHA-256 of the PDF. If the PDF is different, pdf2wiki deletes the pass
-  and runs it again. A pass from pdf2wiki 0.4.3 or earlier has no hash. pdf2wiki uses it and tells
-  you so. To force a new pass, delete its folder.
+- **A finished pass is cached.** Each model has its own folder: `<out>/<slug>/_cloud_<model>/`. The
+  `.done` file of the pass holds the SHA-256 of the PDF and of the request settings (the model,
+  `language` and `extra_formats`). A run with the same PDF and the same settings uses the cached pass
+  and uploads nothing. Otherwise pdf2wiki deletes the pass before the upload and runs it again. To
+  force a new pass, delete its folder.
+- **Passes from pdf2wiki 0.4.3 or earlier.** A `_cloud_pipeline` or `_cloud_vlm` pass has no hash.
+  pdf2wiki uses it and tells you that it cannot check it. A single pass in `_cloud` has an unknown
+  model, so pdf2wiki does not use it and tells you so. Delete that folder when you no longer need
+  it.
 
 ## When to prefer the local converter
 

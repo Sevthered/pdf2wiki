@@ -50,6 +50,10 @@ have an unusual text layer. Try the run again, since the fault may be transient.
 [QA-sample](qa-a-conversion.md) around those pages to see what MinerU produces. This gate is a
 feature: it surfaces a real gap, so a book with a hidden gap never ships.
 
+With `--cloud-model merge`, a plain new run uses the cached pipeline pass and fails again in the same
+way. To send the PDF to the cloud again, delete `<out>/<slug>/_cloud_pipeline/` first. This uses
+your page quota again.
+
 ## A cryptic `FileNotFoundError` that mentions `--host`
 
 **Symptom:** a MinerU subprocess fails with an odd error that references something like `--host`.

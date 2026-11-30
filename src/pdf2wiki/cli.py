@@ -91,7 +91,7 @@ def _cmd_convert(a: argparse.Namespace, cfg: Any) -> int:
     check_slug(a.name, "--name")  # every mode below joins it to a path, local or remote
     if a.mineru_cloud:
         # Fully-managed cloud path (no GPU, no local MinerU): uploads the PDF to mineru.net. Mutually
-        # exclusive with the local/remote/offload modes. See improvement-pdf2wiki-mineru-cloud-adapter.
+        # exclusive with the local/remote/offload modes. See docs/how-to/convert-in-the-cloud.md.
         if a.remote or a.hybrid_server_url:
             print(
                 "error: --mineru-cloud cannot combine with --remote or --hybrid-server-url "
@@ -102,7 +102,7 @@ def _cmd_convert(a: argparse.Namespace, cfg: Any) -> int:
         out_root = a.out or cfg.convert.out_root
         if a.cloud_model == "merge":
             # dual-pass merge pseudo-model: 2 cloud calls (pipeline + vlm) + our local base-driven merge.
-            # See decision-pdf2wiki-cloud-dual-merge.
+            # See "How `merge` works" in docs/how-to/convert-in-the-cloud.md.
             from .convert import convert_book_cloud_merge
 
             ok, log = convert_book_cloud_merge(a.pdf, a.name, out_root, cfg=cfg)
@@ -118,7 +118,7 @@ def _cmd_convert(a: argparse.Namespace, cfg: Any) -> int:
     if a.remote or cfg.remote.host:
         # --remote (whole-convert over SSH) and --hybrid-server-url (local pipeline + remote hybrid
         # VLM) are distinct, mutually exclusive convert strategies — refuse rather than silently
-        # ignore one. See decision-pdf2wiki-api-hybrid-offload.
+        # ignore one. See docs/how-to/offload-hybrid-to-a-server.md.
         if cfg.mineru.hybrid_server_url:
             print(
                 "error: --remote and --hybrid-server-url are mutually exclusive convert modes "

@@ -789,7 +789,7 @@ def test_mermaid_arrow_inside_a_mixed_delimiter_label_is_not_an_edge():
 # rest of the label outside it (advanced-algorithms-and-data-structures, a raw book). With text
 # after the `"]`, the label is unclosed, and the output is the 0.4.1 output. That is also true for
 # a mermaid tail, such as an edge text, a `;` or a second closer: measured on 25 raw books in
-# session 81, 19 of 21 such closes are at the end of the line or before an arrow, and none has a
+# 2026-11-13, 19 of 21 such closes are at the end of the line or before an arrow, and none has a
 # mermaid tail.
 @pytest.mark.parametrize(
     ("line", "fixed"),
@@ -944,7 +944,7 @@ def test_split_no_boundaries_raises(tmp_path):
 
 # ---------- symbol_pua ----------
 # Fixtures use the exact shapes found in the corpus; each is annotated with the source page that
-# was rendered to confirm what the book actually prints (see bug-symbol-font-pua-glyphs-dropped).
+# was rendered to confirm what the book actually prints.
 
 PI, SIGMA, ARROW, BULLET = "\uf070", "\uf0e5", "\uf0ae", "\uf0a1"
 DIAMOND = "\uf077"  # Wingdings diamond, Advanced Algorithms p494; omega in Adobe Symbol encoding
@@ -1312,7 +1312,7 @@ def test_pua_glyph_unwrapped_by_caption_unbleed_is_still_remapped():
 # The corpus fixture is *Modern C++ Tutorial* p55: the PDF's own text layer carries two U+FFFF
 # noncharacters inside a string literal (a CJK word the font subset failed to encode, printing
 # blank), and MinerU's pipeline backend writes them out as raw NUL bytes — verified in its own raw
-# chunk output, base_40_79/.../txt/modern-cpp-tutorial.md. See bug-converter-maps-uffff-to-nul.
+# chunk output, base_40_79/.../txt/modern-cpp-tutorial.md.
 
 NUL = chr(0x0000)
 NONCHAR_FFFF = chr(0xFFFF)

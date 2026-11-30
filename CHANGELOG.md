@@ -99,6 +99,10 @@ All notable changes to this project are documented here. The format is based on
   three-backtick fence, so a code body with a ``` line closed the block early. Now the fence is one
   backtick longer than the longest backtick run at the start of a body line. Phase 5 also makes the
   fence longer when `code_unescape` restores a ``` line in the body.
+- **Comments refer only to public pages (#158).** 26 comments in the code and the tests named
+  pages of the maintainer's private notes, a private research file or a work session. A contributor
+  could not read them. Each one now points to a public ADR or doc page, or it gives the reason
+  itself. The new test `test_no_private_refs.py` fails if such a name comes back.
 - **The cloud merge runs the coverage gate (#150).** `--cloud-model merge` did not check that each
   page with real text produced a block. A page that the cloud pipeline pass dropped was lost with no
   message. Now the merge stops with `FAILED coverage`, as the local merge does. The gate runs before
@@ -866,7 +870,7 @@ repository has a read-only mirror at Codeberg.
   own CRLF guard never sees a `\r\n` to trip on). `run_chain`'s docstring now says explicitly that
   the chain normalizes line endings to LF as a side effect. No behavior change — this documents and
   cleans up what already shipped, and corrects the 0.2.8 entry below's overclaim about where that
-  guard is reachable. See bug-pdf2wiki-crlf-guard-unreachable.
+  guard is reachable.
 
 ## [0.2.8] - 2026-08-02
 
@@ -897,7 +901,7 @@ published release.
   direct library caller, not what a CLI user sees: a CRLF book runs through normally and is rewritten
   with LF endings as a side effect of the chain running at all.
   <!-- corrected 2026-08-10 — original wording here overclaimed a guard reachable from the CLI; see
-       bug-pdf2wiki-crlf-guard-unreachable. Historical release entry, correcting for accuracy only. -->
+       the 0.2.9 entry. Historical release entry, correcting for accuracy only. -->
   A marker left
   flush between two non-space characters is **not** removed — it is counted as `stray_unhandled`,
   because removing it there would silently weld two words together.

@@ -98,7 +98,7 @@ def _body(draw: st.DrawFn) -> str:
     # Documented domain: at most ONE caption line, and only as the fence's first line (a caption-only
     # fence, or a caption above real code). The converter never stacks captions inside one fence; a
     # generator that did would (correctly) show caption_unbleed lifting only the first per pass — a
-    # real but out-of-domain edge, see wiki bug-caption-unbleed-stacked.
+    # real but out-of-domain edge.
     lead = draw(st.one_of(st.none(), _CAPTION_LINE))
     rest = draw(st.lists(_CODE_LINE, max_size=4))
     lines = ([lead] if lead is not None else []) + rest

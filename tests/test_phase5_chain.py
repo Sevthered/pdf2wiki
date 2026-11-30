@@ -95,7 +95,7 @@ def test_run_chain_apply_writes_chapters(tmp_path):
 def test_run_chain_strips_nul_before_any_chapter_file_is_written(tmp_path):
     # The modern-cpp-tutorial p55 shape, end to end: a raw NUL that MinerU wrote INSIDE a code
     # fence must not survive into the staged chapter files, because a NUL makes a page binary and
-    # therefore invisible to every grep-based vault lint (bug-converter-maps-uffff-to-nul).
+    # therefore invisible to every grep-based vault lint.
     nul = chr(0x0000)
     md = textwrap.dedent(f"""\
         # Chapter 1 Templates
@@ -116,7 +116,7 @@ def test_run_chain_strips_nul_before_any_chapter_file_is_written(tmp_path):
     assert report["illegal_codepoints"]["counts"] == {"0000": 2}
     # The SOURCE keeps its NUL: the chain repairs what it writes to `chapters/`, and never the
     # file it was given. This line used to assert the opposite, pinning an in-place rewrite of
-    # the converter's output as a feature (bug-phase5-apply-rewrites-the-source-in-place).
+    # the converter's output as a feature.
     assert md_path.read_text(encoding="utf-8") == md
     written = report["chapter_split"]["files"]
     assert written

@@ -32,7 +32,7 @@ class MineruConfig:
     #                                     hybrid VLM pass to this OpenAI-compatible MinerU server
     #                                     (`hybrid-http-client -u URL`); pipeline stays local (CPU ok).
     #                                     BYO server; no auth (front with a reverse proxy). See
-    #                                     decision-pdf2wiki-api-hybrid-offload.
+    #                                     docs/how-to/offload-hybrid-to-a-server.md.
 
     def resolve_binary(self) -> str:
         if self.binary:
@@ -90,7 +90,7 @@ class MineruCloudConfig:
     base_url: str = "https://mineru.net/api/v4"
     # pipeline (default) = text-layer, byte-clean code but FLAT indent. vlm = indent + tables/Mermaid but
     # CORRUPTS code (Qwen2-VL Chinese-token drift, e.g. orElseThrow -> "二等奖", findFirst -> "找到了";
-    # A/B-proven 2026-07-22, bug-vlm-code-hallucination). Default pipeline for code safety.
+    # A/B-proven 2026-07-22; see docs/decisions/0001). Default pipeline for code safety.
     model_version: str = "pipeline"  # pipeline | vlm | MinerU-HTML
     language: str = "en"  # mineru.net default is "ch"; our books are English
     extra_formats: list[str] = field(default_factory=list)  # e.g. ["latex"] for formula-heavy books

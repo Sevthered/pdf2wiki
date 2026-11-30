@@ -180,14 +180,14 @@ def test_transplant_indent_1to1():
 def test_transplant_indent_fallback():
     # Mismatched line counts + non-Python (brace) code: recovery's AST gate rejects it, so we keep
     # the flat pipeline body verbatim (correct tokens). Brace languages don't need indentation to
-    # be structurally correct. See bug-python-indent-lost-diverge.
+    # be structurally correct.
     disp, reindented = transplant_indent("  int a = 1;\n", "int a = 1;\nreturn b;\n")
     assert reindented is False
     assert "return b;" in disp
 
 
 def test_transplant_indent_python_recovers_on_line_mismatch():
-    # bug-python-indent-lost-diverge: hybrid dropped a line (1 vs 2), the strict 1:1 path fails, but
+    # Hybrid dropped a line (1 vs 2), so the strict 1:1 path fails, but
     # the pipeline tokens are valid Python once hybrid's indentation is fuzzy-aligned back on — so we
     # recover the structure instead of emitting a flat (broken) body.
     hy = "def f():\n    return 1\n"
@@ -198,7 +198,7 @@ def test_transplant_indent_python_recovers_on_line_mismatch():
 
 
 def test_transplant_indent_preserves_code_escapes():
-    # bug-backslash-escape-stripped: blanket backslash strip turned `%d\n` into `%dn`
+    # A blanket backslash strip once turned `%d\n` into `%dn`
     # in every flagged block. Only markdown `\_` may be unescaped.
     pipe = 'fmt.Printf("Cap: %d, length: %d\\n", cap(s), len(s))\n'
     hy = '  fmt.Printf("Cap: %d, length: %d\\n", cap(s), len(s))\n'

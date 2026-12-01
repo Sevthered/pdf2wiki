@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Sevthered
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Block a push unless the local gate passes. Enable once per clone:
+#   git config core.hooksPath .githooks
+exec "$(git rev-parse --show-toplevel)/scripts/gate"

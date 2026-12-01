@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Sevthered
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The local gate of record: the same type, lint and test checks CI runs (.github/workflows/ci.yml),
+# in order, stopping at the first failure. The pre-push hook (.githooks/pre-push) runs this.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+run() {
+  printf '\n==> %s\n' "$*"
+  "$@"
+}
+
+start=$SECONDS
+run uv run mypy                    # types (strict; config in pyproject [tool.mypy])
+run uv run ruff check .            # lint (incl. flake8-bandit S rules)
+run uv run ruff format --check .   # formatting
+run uv run reuse lint              # REUSE 3.3: SPDX headers on every file
+run uv run pytest -q               # tests
+printf '\ngate: OK (%ss)\n' "$((SECONDS - start))"

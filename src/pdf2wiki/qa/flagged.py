@@ -6,7 +6,8 @@
 sample. Pure read over a converted book's blocks.json (no converter or schema change). The flags are
 set during merge in convert/merge.py: `_code_flag` = the hybrid/VLM code diverged from the byte-clean
 text layer (output shows the pipeline tokens); `_indent_flag` = tokens agreed but the hybrid
-indentation failed a Python ast sanity check. These are exactly the places worth eyeballing."""
+indentation failed a Python ast sanity check; `_hy_code_only` = code that only the VLM read (no
+monospace text layer to check it). These are exactly the places worth eyeballing."""
 
 import json
 import os
@@ -18,7 +19,7 @@ from ..convert.block import Block
 def flagged_report(blocks_path: str, name: str | None = None) -> dict[str, Any]:
     """Summarize the flagged code blocks in one book's blocks.json.
 
-    Returns {name, code_blocks, flagged, diverged, indent_suspect, blocks} where `blocks` is the
+    Returns {name, code_blocks, flagged, diverged, indent_suspect, hybrid_only, blocks} where `blocks` is the
     page-sorted list of flagged entries {page, lang, flag, snippet}; `page` is 1-based for display.
     """
     path = os.path.expanduser(blocks_path)
@@ -40,7 +41,9 @@ def flagged_report(blocks_path: str, name: str | None = None) -> dict[str, Any]:
             if b.type != "code":
                 continue
             code_blocks += 1
-            if b.code_flag:
+            if b.raw.get("_hy_code_only"):
+                flag = "hybrid_only"  # VLM tokens, nothing in the PDF text layer to check them
+            elif b.code_flag:
                 flag = "diverged"
             elif b.indent_flag:
                 flag = "indent"
@@ -59,5 +62,6 @@ def flagged_report(blocks_path: str, name: str | None = None) -> dict[str, Any]:
         "flagged": len(flagged),
         "diverged": sum(1 for e in flagged if e["flag"] == "diverged"),
         "indent_suspect": sum(1 for e in flagged if e["flag"] == "indent"),
+        "hybrid_only": sum(1 for e in flagged if e["flag"] == "hybrid_only"),
         "blocks": flagged,
     }

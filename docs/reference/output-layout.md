@@ -91,7 +91,9 @@ comment, so that a downstream reader or a human can reconcile the two:
 ```
 
 A second marker flags a block whose tokens agreed but whose hybrid indentation failed a Python
-`ast.parse` sanity check. These comments are invisible in rendered Markdown. See
+`ast.parse` sanity check. A third marker, `code from the hybrid VLM only`, flags code that only the
+VLM read: the PDF has no monospace text layer there to check the tokens. Verify these blocks first.
+These comments are invisible in rendered Markdown. See
 [how the merge works](../explanation/how-the-merge-works.md#code-token-verify).
 
 ## Stats glossary
@@ -104,6 +106,9 @@ A second marker flags a block whose tokens agreed but whose hybrid indentation f
 | `code_flagged` | Code blocks where they diverged — pipeline tokens win, block marked. |
 | `code_pipeline_only` | Code blocks with no hybrid match — pipeline body used as-is. |
 | `code_indent_flagged` | Verified blocks whose hybrid indentation looked suspect (marked). |
+| `code_textlayer` | Code blocks from the layout relabel, with tokens and indentation from the PDF text layer. |
+| `code_hybrid_only` | Code blocks from the layout relabel with no text layer to check them (marked). |
+| `eq_to_code` / `eq_to_figure` / `code_split` / `refused` | Layout relabel: equations that became code or a figure, code blocks split into hybrid parts, relabels refused. |
 | `table_swapped` / `table_kept` | Tables where a hybrid grid replaced the base / was kept. |
 | `mermaid_attached` | Images that gained a hybrid-transcribed Mermaid diagram. |
 | `eq_swapped` / `eq_kept` | Equations where hybrid LaTeX replaced the base / was kept. |

@@ -166,9 +166,13 @@ class Block:
         self.raw["_reindented"] = v
 
     @property
-    def code_path(self) -> Literal["verified", "flagged", "pipeline_only"] | None:
+    def code_path(
+        self,
+    ) -> Literal["verified", "flagged", "pipeline_only", "textlayer", "hybrid_only"] | None:
         return self.raw.get("_code_path")
 
     @code_path.setter
-    def code_path(self, v: Literal["verified", "flagged", "pipeline_only"]) -> None:
+    def code_path(
+        self, v: Literal["verified", "flagged", "pipeline_only", "textlayer", "hybrid_only"]
+    ) -> None:
         self.raw["_code_path"] = v

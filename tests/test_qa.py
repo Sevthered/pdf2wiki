@@ -91,6 +91,14 @@ def test_flagged_report_counts(tmp_path):
     assert r["blocks"][0]["snippet"].startswith("line_1")
 
 
+def test_flagged_report_counts_hybrid_only(tmp_path):
+    # code that only the VLM read (no monospace text layer) is the least trusted block
+    p = _write_blocks(str(tmp_path / "b"), [("code", "_hy_code_only"), ("code", "_code_flag")])
+    r = flagged_report(p)
+    assert r["hybrid_only"] == 1 and r["diverged"] == 1 and r["flagged"] == 2
+    assert sorted(e["flag"] for e in r["blocks"]) == ["diverged", "hybrid_only"]
+
+
 def test_flagged_report_empty(tmp_path):
     p = _write_blocks(str(tmp_path / "clean"), [("code", None), ("code", None), ("text", None)])
     r = flagged_report(p)
@@ -106,6 +114,13 @@ def test_cmd_qa_flags_ranks_books(tmp_path, capsys):
     assert cli.main(["qa", "flags", a, b]) == 0
     out = capsys.readouterr().out
     assert out.index("beta") < out.index("alpha")  # most-flagged book ranked first
+
+
+def test_cli_qa_flags_shows_vlm_only_column(tmp_path, capsys):
+    a = _write_blocks(str(tmp_path / "b"), [("code", "_hy_code_only")])
+    assert cli.main(["qa", "flags", a]) == 0
+    out = capsys.readouterr().out
+    assert "vlm-only" in out.splitlines()[0] and "hybrid_only" in out
 
 
 # ---------- qa.review: per-sample-page rendered review (build_review) ----------

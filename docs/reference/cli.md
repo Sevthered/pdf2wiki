@@ -53,7 +53,9 @@ Writes `<out>/<slug>/<slug>.md`, `images/`, `blocks.json`, and `book.json` — s
 [output layout](output-layout.md).
 Exit code `0` on success. Exit code `1` on failure: a MinerU or cloud pass failed, or the
 [coverage gate](../explanation/how-the-merge-works.md#the-coverage-gate) hard-stopped. Exit code `2`
-on a mutually-exclusive-flag misuse.
+on a mutually-exclusive-flag misuse. A stop by a signal during a MinerU pass gives one line on
+stderr, such as `stopped by signal 15 (SIGTERM)`, and exit code 128 plus the signal number: `143` for
+SIGTERM, `129` for SIGHUP. MinerU is stopped too. Ctrl-C gives exit code `130` in every command.
 
 ## `phase5`
 

@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
 from typing import Any, TextIO, cast
@@ -22,6 +23,7 @@ from . import __version__
 from .config import LINK_STYLES, Config, ConfigError, load_config_report
 from .executor import InvalidHostError
 from .slug import InvalidSlugError, check_slug
+from .stop import Stopped
 
 
 class _StdoutSurvivesItsReader:
@@ -656,6 +658,12 @@ def main(argv: list[str] | None = None) -> int:
         except InvalidSlugError as e:  # a slug or domain that would leave its output root
             print(f"error: {e}", file=sys.stderr)
             exit_code = 2
+        except Stopped as e:  # SIGTERM or SIGHUP during a MinerU pass (#168): no traceback
+            print(f"stopped by {e}", file=sys.stderr)
+            exit_code = 128 + e.signum  # as a shell reports a process that a signal ended
+        except KeyboardInterrupt:
+            print("stopped by Ctrl-C (SIGINT)", file=sys.stderr)
+            exit_code = 128 + signal.SIGINT
     finally:
         # A pipe is block-buffered, so a short run can end with every print still in the buffer
         # and no write ever reaching the dead pipe. The interpreter flushes that buffer at exit,

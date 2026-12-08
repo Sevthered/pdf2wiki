@@ -372,3 +372,33 @@ def test_doctor_is_registered_and_read_only(monkeypatch, capsys):
     )
     assert cli.main(["doctor"]) == 0
     assert "pdf2wiki doctor" in capsys.readouterr().out
+
+
+def _stop_with(monkeypatch, tmp_path, exc):
+    def stopped(a, cfg):
+        raise exc
+
+    monkeypatch.setattr(cli, "_cmd_convert", stopped)
+    toml = tmp_path / "empty.toml"
+    toml.write_text("")
+    return cli.main(["--config", str(toml), "convert", "a.pdf", "--name", "b"])
+
+
+def test_a_stop_by_sigterm_exits_143_with_one_line(tmp_path, monkeypatch, capsys):
+    # #168: a SIGTERM during a pass ended in a traceback and exit 1
+    from pdf2wiki.stop import Stopped
+
+    assert _stop_with(monkeypatch, tmp_path, Stopped(15)) == 143
+    assert capsys.readouterr().err == "stopped by signal 15 (SIGTERM)\n"
+
+
+def test_a_stop_by_sighup_exits_129(tmp_path, monkeypatch, capsys):
+    from pdf2wiki.stop import Stopped
+
+    assert _stop_with(monkeypatch, tmp_path, Stopped(1)) == 129
+    assert "SIGHUP" in capsys.readouterr().err
+
+
+def test_ctrl_c_exits_130_with_one_line(tmp_path, monkeypatch, capsys):
+    assert _stop_with(monkeypatch, tmp_path, KeyboardInterrupt()) == 130
+    assert capsys.readouterr().err == "stopped by Ctrl-C (SIGINT)\n"

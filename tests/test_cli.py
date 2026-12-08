@@ -378,27 +378,100 @@ def _stop_with(monkeypatch, tmp_path, exc):
     def stopped(a, cfg):
         raise exc
 
+    died = []
     monkeypatch.setattr(cli, "_cmd_convert", stopped)
+    monkeypatch.setattr(cli, "_die_by", lambda signum: died.append(signum) or 128 + signum)
     toml = tmp_path / "empty.toml"
     toml.write_text("")
-    return cli.main(["--config", str(toml), "convert", "a.pdf", "--name", "b"])
+    code = cli.main(["--config", str(toml), "convert", "a.pdf", "--name", "b"])
+    return code, died
 
 
-def test_a_stop_by_sigterm_exits_143_with_one_line(tmp_path, monkeypatch, capsys):
+def test_a_stop_by_sigterm_gives_one_line_and_dies_by_sigterm(tmp_path, monkeypatch, capsys):
     # #168: a SIGTERM during a pass ended in a traceback and exit 1
     from pdf2wiki.stop import Stopped
 
-    assert _stop_with(monkeypatch, tmp_path, Stopped(15)) == 143
+    assert _stop_with(monkeypatch, tmp_path, Stopped(15)) == (143, [15])
     assert capsys.readouterr().err == "stopped by signal 15 (SIGTERM)\n"
 
 
-def test_a_stop_by_sighup_exits_129(tmp_path, monkeypatch, capsys):
+def test_a_stop_by_sighup_dies_by_sighup(tmp_path, monkeypatch, capsys):
     from pdf2wiki.stop import Stopped
 
-    assert _stop_with(monkeypatch, tmp_path, Stopped(1)) == 129
+    assert _stop_with(monkeypatch, tmp_path, Stopped(1)) == (129, [1])
     assert "SIGHUP" in capsys.readouterr().err
 
 
-def test_ctrl_c_exits_130_with_one_line(tmp_path, monkeypatch, capsys):
-    assert _stop_with(monkeypatch, tmp_path, KeyboardInterrupt()) == 130
+def test_ctrl_c_gives_one_line_and_dies_by_sigint(tmp_path, monkeypatch, capsys):
+    assert _stop_with(monkeypatch, tmp_path, KeyboardInterrupt()) == (130, [2])
     assert capsys.readouterr().err == "stopped by Ctrl-C (SIGINT)\n"
+
+
+def test_a_terminal_that_is_gone_does_not_hide_the_stop(tmp_path, monkeypatch):
+    # after a SIGHUP the tty can be gone: the write fails with EIO, and the stop must still end it
+    import builtins
+
+    from pdf2wiki.stop import Stopped
+
+    real_print = builtins.print
+
+    def print_eio(*a, **k):
+        if k.get("file") is sys.stderr:
+            raise OSError(5, "Input/output error")
+        real_print(*a, **k)
+
+    monkeypatch.setattr(builtins, "print", print_eio)
+    assert _stop_with(monkeypatch, tmp_path, Stopped(1)) == (129, [1])
+
+
+def test_ctrl_c_while_the_config_loads_gives_one_line(tmp_path, monkeypatch, capsys):
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    died = []
+    monkeypatch.setattr(cli, "load_config_report", interrupted)
+    monkeypatch.setattr(cli, "_die_by", lambda signum: died.append(signum) or 128 + signum)
+    assert cli.main(["convert", "a.pdf", "--name", "b"]) == 130 and died == [2]
+    assert capsys.readouterr().err == "stopped by Ctrl-C (SIGINT)\n"
+
+
+def _run_stopped(tmp_path, raise_):
+    import subprocess
+
+    script = tmp_path / "run.py"
+    script.write_text(
+        "import sys\n"
+        "import pdf2wiki.cli as cli\n"
+        "from pdf2wiki.stop import Stopped\n"
+        "def stopped(a, cfg):\n"
+        f"    raise {raise_}\n"
+        "cli._cmd_convert = stopped\n"
+        f"sys.exit(cli.main(['--config', {str(tmp_path / 'empty.toml')!r}, 'convert', 'a.pdf', '--name', 'b']))\n"
+    )
+    (tmp_path / "empty.toml").write_text("")
+    src = os.path.join(os.path.dirname(__file__), "..", "src")
+    env = {**os.environ, "PYTHONPATH": src}
+    cmd = [sys.executable, str(script)]
+    return subprocess.run(cmd, capture_output=True, text=True, env=env)  # noqa: S603 - our own script
+
+
+def test_the_process_dies_by_the_signal_that_stopped_it(tmp_path):
+    # a shell stops a loop on Ctrl-C only when the child died by SIGINT, not when it exits 130
+    import signal
+
+    r = _run_stopped(tmp_path, "Stopped(15)")
+    assert r.returncode == -signal.SIGTERM, r.stderr
+    assert r.stderr == "stopped by signal 15 (SIGTERM)\n"
+    r = _run_stopped(tmp_path, "KeyboardInterrupt")
+    assert r.returncode == -signal.SIGINT, r.stderr
+    assert r.stderr == "stopped by Ctrl-C (SIGINT)\n"
+
+
+def test_a_stop_survives_a_copy_and_a_pickle():
+    import copy
+    import pickle
+
+    from pdf2wiki.stop import Stopped
+
+    for e in (copy.copy(Stopped(15)), pickle.loads(pickle.dumps(Stopped(15)))):  # noqa: S301
+        assert e.signum == 15 and str(e) == "signal 15 (SIGTERM)"

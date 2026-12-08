@@ -393,24 +393,28 @@ class _StopGate:
         raise Stopped(signum)
 
     @contextlib.contextmanager
-    def held(self) -> Any:
+    def held(self, raise_pending: bool = True) -> Any:
+        """Record the stop signals while the body runs; then raise the one recorded, if any.
+        `raise_pending=False` drops it: for the kill of MinerU when a stop is already on its way."""
         if not self.armed:
             yield
             return
-        old_int = None
-        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:  # Ctrl-C has the race too
-            old_int = signal.signal(signal.SIGINT, self.record)
         self.holding = True
+        old_int = None
         try:
+            if signal.getsignal(signal.SIGINT) is signal.default_int_handler:  # Ctrl-C: same race
+                old_int = signal.signal(signal.SIGINT, self.record)
             yield
         finally:
-            self.holding = False
+            # restore Ctrl-C while still holding: a SIGTERM now is recorded, not raised before the
+            # restore, which would leave Ctrl-C recorded and never raised for the rest of the run
             if old_int is not None:
                 signal.signal(signal.SIGINT, old_int)
+            self.holding = False
             pending, self.pending = self.pending, None
-            if pending == signal.SIGINT:
+            if raise_pending and pending == signal.SIGINT:
                 raise KeyboardInterrupt
-            if pending is not None:
+            if raise_pending and pending is not None:
                 raise Stopped(pending)
 
 
@@ -433,9 +437,16 @@ def _signals_raise() -> Any:
     try:
         yield gate
     finally:
+        # a stop that comes during the restore is recorded, so it cannot leave a handler unrestored
+        # (a later SIGTERM would then raise where nothing kills MinerU); raised once all are back
+        gate.holding = True
         for s, h in old.items():
             # None: a handler that was not set from Python; the default is the closest restore
             signal.signal(s, signal.SIG_DFL if h is None else h)
+        gate.holding = False
+        pending, gate.pending = gate.pending, None
+        if pending is not None:
+            raise Stopped(pending)
 
 
 def _kill_group(proc: subprocess.Popen[bytes]) -> None:
@@ -634,16 +645,19 @@ def run_mineru(
             rc = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired as e:
             if proc is not None:
-                _kill_group(proc)
+                with gate.held():  # a stop now must not cut the kill short; it is raised after
+                    _kill_group(proc)
             raise PassFailed(
                 f"FAILED pass [{tag}] pages {a}-{b}: timed out after {timeout}s (process group killed). "
                 f"log: {log_path} — completed passes are cached; re-run to resume from here."
             ) from e
-        except BaseException:
+        except BaseException as e:
             # Ctrl-C, SIGTERM and SIGHUP reach only pdf2wiki: MinerU has its own session. Stop it,
-            # or it keeps the GPU and keeps writing.
+            # or it keeps the GPU and keeps writing. A second signal must not cut the kill short;
+            # after a stop it adds nothing, after another error it is raised in its place.
             if proc is not None:
-                _kill_group(proc)
+                with gate.held(raise_pending=not isinstance(e, (Stopped, KeyboardInterrupt))):
+                    _kill_group(proc)
             raise
         if rc != 0:
             # click exits on the first unknown option, so the head of the log holds the error
@@ -1407,8 +1421,11 @@ def convert_book(
         say(f"wrote {work}/{slug}.md ({len(md)} chars)")
         return True, "\n".join(lines)
     except Stopped as e:  # SIGTERM or SIGHUP during a pass: say so; cli.main sets the exit code
-        say_notes()
-        say(f"FAILED: stopped by {e} during a MinerU pass (MinerU was stopped too)")
+        # after a SIGHUP the terminal can be gone: a write then fails with EIO, and that error
+        # must not take the place of the stop
+        with contextlib.suppress(OSError):
+            say_notes()
+            say(f"FAILED: stopped by {e} during a MinerU pass (MinerU was stopped too)")
         raise
     except UnsupportedMinerU as e:
         say_notes()

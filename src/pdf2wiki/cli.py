@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
 from typing import Any, TextIO, cast
@@ -22,6 +23,7 @@ from . import __version__
 from .config import LINK_STYLES, Config, ConfigError, load_config_report
 from .executor import InvalidHostError
 from .slug import InvalidSlugError, check_slug
+from .stop import Stopped, die_by
 
 
 class _StdoutSurvivesItsReader:
@@ -459,6 +461,25 @@ def _cmd_listings(a: argparse.Namespace, cfg: Any) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """The `pdf2wiki` command. A stop by SIGTERM, SIGHUP or Ctrl-C (#168) gives one line on stderr,
+    no traceback, and then the process ends by that signal: the shell shows 128 + the signal number
+    (143, 129, 130), and a shell loop stops on Ctrl-C as it does for any other command."""
+    try:
+        return _main(argv)
+    except Stopped as e:
+        signum, why = e.signum, f"stopped by {e}"
+    except KeyboardInterrupt:
+        signum, why = int(signal.SIGINT), "stopped by Ctrl-C (SIGINT)"
+    # after a SIGHUP the terminal can be gone, and a write to it fails with EIO
+    with contextlib.suppress(OSError):
+        print(why, file=sys.stderr, flush=True)
+    return _die_by(signum)
+
+
+_die_by = die_by  # a seam: a test runs main() in its own process and must not end it
+
+
+def _main(argv: list[str] | None) -> int:
     ap = argparse.ArgumentParser(
         prog="pdf2wiki",
         description="Convert technical books (native-text PDFs) into "

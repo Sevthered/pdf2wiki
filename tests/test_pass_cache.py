@@ -16,6 +16,7 @@ The fake `mineru` counts its real runs in a file, so each test sees exactly whic
 
 import json
 import os
+import subprocess
 import sys
 
 import pymupdf
@@ -24,6 +25,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pdf2wiki.convert.merge as merge_mod
+from pdf2wiki.stop import Stopped
 
 RUN = (
     'echo run >> "$(dirname "$0")/runs"; '
@@ -510,7 +512,7 @@ def test_sigterm_during_a_pass_kills_the_mineru_process_group(tmp_path, monkeypa
     monkeypatch.setattr(merge_mod.os, "getpgid", lambda pid: pid)
     monkeypatch.setattr(merge_mod.os, "killpg", lambda pg, sig: killed.setdefault("pg", pg))
     before = signal.getsignal(signal.SIGTERM)
-    with pytest.raises(merge_mod._Stopped):
+    with pytest.raises(Stopped):
         _pass(tmp_path, "mineru", _pdf(tmp_path / "a.pdf"))
     assert killed["pg"] == 4343
     assert signal.getsignal(signal.SIGTERM) == before  # the handler is put back
@@ -572,11 +574,11 @@ def test_a_signal_during_convert_book_is_logged_before_it_stops(tmp_path, monkey
     from pdf2wiki.convert.merge import convert_book
 
     def stopped(*a, **k):
-        raise merge_mod._Stopped("signal 15")
+        raise Stopped(15)
 
     monkeypatch.setattr(merge_mod, "run_pipeline_chunks", stopped)
     pdf = _book_pdf(tmp_path)
-    with pytest.raises(merge_mod._Stopped):
+    with pytest.raises(Stopped):
         convert_book(pdf, "b", str(tmp_path / "out"), cfg=_book_cfg(tmp_path, "/bin/true"))
     assert "FAILED: stopped by signal 15" in capsys.readouterr().out
 
@@ -621,3 +623,195 @@ def test_every_pass_logs_beside_new_while_it_runs_and_keeps_the_log_after(tmp_pa
     binary, pdf = _mineru(tmp_path), _pdf(tmp_path / "a.pdf")
     _pass(tmp_path, binary, pdf)
     assert (tmp_path / "p.log").exists() and not (tmp_path / "p.new.log").exists()
+
+
+def _signal_inside_popen(monkeypatch, sig):
+    """Popen gets the signal after the fork, before it returns: `proc` is not set yet (#166)."""
+    import signal
+
+    killed = {}
+
+    class Proc:
+        pid = 4545
+
+        def wait(self, timeout=None):
+            killed.setdefault("waited", True)
+            return -9
+
+    def popen(*a, **k):
+        os.kill(os.getpid(), sig)
+        killed["started"] = True  # the handler must not raise before Popen returns
+        return Proc()
+
+    monkeypatch.setattr(merge_mod, "require_supported_mineru", lambda *a, **k: None)
+    monkeypatch.setattr(merge_mod.subprocess, "Popen", popen)
+    monkeypatch.setattr(merge_mod.os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(merge_mod.os, "killpg", lambda pg, s: killed.setdefault("pg", pg))
+    return killed, signal.getsignal(sig)
+
+
+def test_a_sigterm_inside_popen_still_kills_mineru(tmp_path, monkeypatch):
+    import signal
+
+    killed, before = _signal_inside_popen(monkeypatch, signal.SIGTERM)
+    with pytest.raises(Stopped) as e:
+        _pass(tmp_path, "mineru", _pdf(tmp_path / "a.pdf"))
+    assert e.value.signum == signal.SIGTERM
+    assert killed["started"] and killed["pg"] == 4545
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_a_ctrl_c_inside_popen_still_kills_mineru(tmp_path, monkeypatch):
+    import signal
+
+    killed, before = _signal_inside_popen(monkeypatch, signal.SIGINT)
+    with pytest.raises(KeyboardInterrupt):
+        _pass(tmp_path, "mineru", _pdf(tmp_path / "a.pdf"))
+    assert killed["started"] and killed["pg"] == 4545
+    assert signal.getsignal(signal.SIGINT) is before  # Ctrl-C raises again after the start
+
+
+def test_a_stop_outranks_a_ctrl_c_held_while_mineru_starts():
+    import signal
+
+    def hold_three(gate):
+        with gate.held():
+            gate.record(signal.SIGINT, None)
+            gate.stop(signal.SIGTERM, None)  # held: it records and does not raise here
+            gate.record(signal.SIGINT, None)
+
+    with merge_mod._signals_raise() as gate:
+        with pytest.raises(Stopped) as e:
+            hold_three(gate)
+        assert e.value.signum == signal.SIGTERM
+
+
+def test_mineru_starts_with_no_signal_blocked(tmp_path):
+    # the gate only holds the stop back in Python: MinerU must still get a SIGTERM of its own
+    import signal
+
+    with merge_mod._signals_raise() as gate, gate.held():
+        out = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import signal; print(sorted(int(s) for s in signal.pthread_sigmask(signal.SIG_BLOCK, [])))",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    blocked = json.loads(out)
+    assert int(signal.SIGTERM) not in blocked and int(signal.SIGHUP) not in blocked
+
+
+def test_off_the_main_thread_the_gate_holds_nothing():
+    import threading
+
+    seen = {}
+
+    def run():
+        with merge_mod._signals_raise() as gate, gate.held():
+            seen["armed"] = gate.armed
+
+    t = threading.Thread(target=run)
+    t.start()
+    t.join()
+    assert seen == {"armed": False}
+
+
+def test_a_second_ctrl_c_does_not_cut_the_kill_of_mineru_short(tmp_path, monkeypatch):
+    import signal
+
+    killed = {}
+
+    class Proc:
+        pid = 4646
+
+        def wait(self, timeout=None):
+            if "first" not in killed:
+                killed["first"] = True
+                raise KeyboardInterrupt
+            return -9
+
+    def getpgid(pid):
+        os.kill(os.getpid(), signal.SIGINT)  # the second Ctrl-C, inside the kill, before killpg
+        return pid
+
+    monkeypatch.setattr(merge_mod, "require_supported_mineru", lambda *a, **k: None)
+    monkeypatch.setattr(merge_mod.subprocess, "Popen", lambda *a, **k: Proc())
+    monkeypatch.setattr(merge_mod.os, "getpgid", getpgid)
+    monkeypatch.setattr(merge_mod.os, "killpg", lambda pg, s: killed.setdefault("pg", pg))
+    with pytest.raises(KeyboardInterrupt):
+        _pass(tmp_path, "mineru", _pdf(tmp_path / "a.pdf"))
+    assert killed["pg"] == 4646
+
+
+def test_a_sigterm_during_a_timeout_kill_still_stops_the_run(tmp_path, monkeypatch):
+    # the kill is held, not the stop: after the kill, the SIGTERM ends the run, not a PassFailed
+    import signal
+
+    killed = {}
+
+    class Proc:
+        pid = 4747
+
+        def wait(self, timeout=None):
+            if "first" not in killed:
+                killed["first"] = True
+                raise subprocess.TimeoutExpired("mineru", timeout or 1)
+            return -9
+
+    def getpgid(pid):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return pid
+
+    monkeypatch.setattr(merge_mod, "require_supported_mineru", lambda *a, **k: None)
+    monkeypatch.setattr(merge_mod.subprocess, "Popen", lambda *a, **k: Proc())
+    monkeypatch.setattr(merge_mod.os, "getpgid", getpgid)
+    monkeypatch.setattr(merge_mod.os, "killpg", lambda pg, s: killed.setdefault("pg", pg))
+    with pytest.raises(Stopped):
+        _pass(tmp_path, "mineru", _pdf(tmp_path / "a.pdf"))
+    assert killed["pg"] == 4747
+
+
+def test_a_stop_during_the_restore_leaves_no_handler_behind(monkeypatch):
+    import signal
+
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+    real = signal.signal
+    sent = []
+
+    def restore_with_a_hup(s, h):
+        if (
+            s == signal.SIGTERM
+            and h is not None
+            and not sent
+            and getattr(h, "__self__", None) is None
+        ):
+            sent.append(True)
+            os.kill(os.getpid(), signal.SIGHUP)  # SIGHUP still has the gate's handler here
+        return real(s, h)
+
+    with pytest.raises(Stopped) as e, merge_mod._signals_raise():
+        monkeypatch.setattr(merge_mod.signal, "signal", restore_with_a_hup)
+    assert e.value.signum == signal.SIGHUP and sent
+    assert {s: signal.getsignal(s) for s in before} == before
+
+
+def test_a_terminal_that_is_gone_does_not_hide_the_stop_in_convert_book(tmp_path, monkeypatch):
+    import builtins
+
+    from pdf2wiki.convert.merge import convert_book
+
+    def print_eio(*a, **k):
+        raise OSError(5, "Input/output error")
+
+    def stopped(*a, **k):  # the SIGHUP came, and the terminal is gone with it
+        monkeypatch.setattr(builtins, "print", print_eio)
+        raise Stopped(1)
+
+    monkeypatch.setattr(merge_mod, "run_pipeline_chunks", stopped)
+    pdf = _book_pdf(tmp_path)
+    with pytest.raises(Stopped):
+        convert_book(pdf, "b", str(tmp_path / "out"), cfg=_book_cfg(tmp_path, "/bin/true"))

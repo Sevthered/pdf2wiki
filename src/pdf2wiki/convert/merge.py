@@ -39,6 +39,7 @@ from urllib.parse import urlparse
 
 from .. import bookmeta
 from ..slug import check_slug
+from ..stop import Stopped
 from . import mineru_cli
 from .block import Block
 
@@ -366,33 +367,86 @@ def _remove_path(path: str) -> None:
         shutil.rmtree(path)
 
 
-class _Stopped(BaseException):
-    """SIGTERM or SIGHUP while a pass runs (the remote `timeout`, a lost ssh session)."""
+class _StopGate:
+    """Holds back a stop while MinerU starts (#166).
+
+    A signal handler that raises inside `subprocess.Popen`, after the fork but before `proc` is
+    assigned, has no process to kill: MinerU runs on in its own session and keeps the GPU. While
+    `held()`, the handlers only record the signal; on the way out the stop is raised, and `proc`
+    is set by then. (Not `pthread_sigmask`: a child inherits the blocked mask through exec, so
+    MinerU and its workers would start deaf to SIGTERM and SIGHUP.)
+    """
+
+    def __init__(self, armed: bool) -> None:
+        self.armed = armed  # False off the main thread: no handler is set there
+        self.holding = False
+        self.pending: int | None = None
+
+    def record(self, signum: int, _frame: Any) -> None:
+        if self.pending is None or self.pending == signal.SIGINT:  # a stop outranks a Ctrl-C
+            self.pending = signum
+
+    def stop(self, signum: int, frame: Any) -> None:
+        if self.holding:
+            self.record(signum, frame)
+            return
+        raise Stopped(signum)
+
+    @contextlib.contextmanager
+    def held(self, raise_pending: bool = True) -> Any:
+        """Record the stop signals while the body runs; then raise the one recorded, if any.
+        `raise_pending=False` drops it: for the kill of MinerU when a stop is already on its way."""
+        if not self.armed:
+            yield
+            return
+        self.holding = True
+        old_int = None
+        try:
+            if signal.getsignal(signal.SIGINT) is signal.default_int_handler:  # Ctrl-C: same race
+                old_int = signal.signal(signal.SIGINT, self.record)
+            yield
+        finally:
+            # restore Ctrl-C while still holding: a SIGTERM now is recorded, not raised before the
+            # restore, which would leave Ctrl-C recorded and never raised for the rest of the run
+            if old_int is not None:
+                signal.signal(signal.SIGINT, old_int)
+            self.holding = False
+            pending, self.pending = self.pending, None
+            if raise_pending and pending == signal.SIGINT:
+                raise KeyboardInterrupt
+            if raise_pending and pending is not None:
+                raise Stopped(pending)
 
 
 @contextlib.contextmanager
 def _signals_raise() -> Any:
     """While a pass runs, turn SIGTERM and SIGHUP into an exception. Without it, Python ends at
     once and MinerU (in its own session) keeps the GPU and keeps writing. With it, the handler
-    around the wait kills MinerU's process group first. Only the main thread can set handlers."""
+    around the wait kills MinerU's process group first. Only the main thread can set handlers.
+    Yields the gate that holds a stop back while MinerU starts."""
     if threading.current_thread() is not threading.main_thread():
-        yield
+        yield _StopGate(armed=False)
         return
 
-    def stop(signum: int, _frame: Any) -> None:
-        raise _Stopped(f"signal {signum}")
-
+    gate = _StopGate(armed=True)
     sigs = [s for s in (signal.SIGTERM, getattr(signal, "SIGHUP", None)) if s is not None]
     # a signal that is ignored stays ignored: `nohup` sets SIGHUP to SIG_IGN so that a conversion
     # survives a lost ssh session, and a lost session must not kill hours of GPU work
     sigs = [s for s in sigs if signal.getsignal(s) is not signal.SIG_IGN]
-    old = {s: signal.signal(s, stop) for s in sigs}
+    old = {s: signal.signal(s, gate.stop) for s in sigs}
     try:
-        yield
+        yield gate
     finally:
+        # a stop that comes during the restore is recorded, so it cannot leave a handler unrestored
+        # (a later SIGTERM would then raise where nothing kills MinerU); raised once all are back
+        gate.holding = True
         for s, h in old.items():
             # None: a handler that was not set from Python; the default is the closest restore
             signal.signal(s, signal.SIG_DFL if h is None else h)
+        gate.holding = False
+        pending, gate.pending = gate.pending, None
+        if pending is not None:
+            raise Stopped(pending)
 
 
 def _kill_group(proc: subprocess.Popen[bytes]) -> None:
@@ -570,35 +624,40 @@ def run_mineru(
     ]
     say("  run: " + " ".join(cmd[3:]))
     log_path = f"{new}.log"  # beside the new pass: the cached pass keeps its own log until the swap
-    with open(log_path, "w", encoding="utf-8") as log, _signals_raise():
+    with open(log_path, "w", encoding="utf-8") as log, _signals_raise() as gate:
         # start_new_session=True puts MinerU in its own process group so a timeout can SIGKILL the
         # WHOLE group. MinerU spawns vllm/torch workers; a bare child-kill would orphan them and an
         # orphaned worker pins GPU VRAM, so the resumed pass OOMs (Timeouts-Pattern [!warning]: a
         # timeout must kill the underlying work, not just the wrapper). The signal handlers are in
-        # place before Popen, so no SIGTERM or SIGHUP can leave MinerU running.
+        # place before Popen, and the gate holds a stop back until `proc` is set (#166), so no
+        # SIGTERM, SIGHUP or Ctrl-C can leave MinerU running.
         proc: subprocess.Popen[bytes] | None = None
         try:
-            proc = subprocess.Popen(  # noqa: S603 - list-form argv, no shell; cmd is built internally, not user text
-                cmd,
-                env=env,
-                cwd=clean_cwd,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+            with gate.held():
+                proc = subprocess.Popen(  # noqa: S603 - list-form argv, no shell; cmd is built internally, not user text
+                    cmd,
+                    env=env,
+                    cwd=clean_cwd,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
             rc = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired as e:
             if proc is not None:
-                _kill_group(proc)
+                with gate.held():  # a stop now must not cut the kill short; it is raised after
+                    _kill_group(proc)
             raise PassFailed(
                 f"FAILED pass [{tag}] pages {a}-{b}: timed out after {timeout}s (process group killed). "
                 f"log: {log_path} — completed passes are cached; re-run to resume from here."
             ) from e
-        except BaseException:
+        except BaseException as e:
             # Ctrl-C, SIGTERM and SIGHUP reach only pdf2wiki: MinerU has its own session. Stop it,
-            # or it keeps the GPU and keeps writing.
+            # or it keeps the GPU and keeps writing. A second signal must not cut the kill short;
+            # after a stop it adds nothing, after another error it is raised in its place.
             if proc is not None:
-                _kill_group(proc)
+                with gate.held(raise_pending=not isinstance(e, (Stopped, KeyboardInterrupt))):
+                    _kill_group(proc)
             raise
         if rc != 0:
             # click exits on the first unknown option, so the head of the log holds the error
@@ -1361,9 +1420,12 @@ def convert_book(
         say(f"final types: {dict(Counter(b['type'] for b in final))}")
         say(f"wrote {work}/{slug}.md ({len(md)} chars)")
         return True, "\n".join(lines)
-    except _Stopped as e:  # SIGTERM or SIGHUP during a pass: say so, then stop the process
-        say_notes()
-        say(f"FAILED: stopped by {e} during a MinerU pass (MinerU was stopped too)")
+    except Stopped as e:  # SIGTERM or SIGHUP during a pass: say so; cli.main sets the exit code
+        # after a SIGHUP the terminal can be gone: a write then fails with EIO, and that error
+        # must not take the place of the stop
+        with contextlib.suppress(OSError):
+            say_notes()
+            say(f"FAILED: stopped by {e} during a MinerU pass (MinerU was stopped too)")
         raise
     except UnsupportedMinerU as e:
         say_notes()

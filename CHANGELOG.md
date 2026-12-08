@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **A stop by a signal (#168).** A SIGTERM or SIGHUP during a MinerU pass ended the command with a
+  Python traceback and exit code 1. Now the command gives one line on stderr, such as
+  `stopped by signal 15 (SIGTERM)`, and then ends by that signal: the shell gives 143 for SIGTERM
+  and 129 for SIGHUP. It does not just exit with that code, because bash stops a loop on Ctrl-C only
+  when the child died by SIGINT. A batch stops the same way. Ctrl-C gives one line in every command.
+  A terminal that is gone after a SIGHUP no longer turns the stop into an I/O error.
+- **A signal while MinerU starts (#166).** A SIGTERM, SIGHUP or Ctrl-C that came inside
+  `subprocess.Popen` could leave MinerU running in its own session, with the GPU memory. Now the
+  signal is held back until MinerU has started, and then MinerU's process group is stopped. The
+  signals are not blocked with `pthread_sigmask`, because a child inherits a blocked mask through
+  exec: MinerU and its workers would then ignore SIGTERM. A second signal while MinerU is killed no
+  longer cuts the kill short.
+
 ## [0.5.0] - 2026-11-30
 
 ### Changed

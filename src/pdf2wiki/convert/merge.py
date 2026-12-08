@@ -935,6 +935,327 @@ def _recover_hybrid_indent(hy_ne: list[str], pi_ne: list[str]) -> str | None:
 DROP = ("header", "page_number", "footer")  # footer = per-page DRM watermark
 
 
+# ---------- layout relabel: hybrid's layout wins where the pipeline mislabeled a region ----------
+# The pipeline layout model can call a code listing or a figure an "equation" (its formula OCR then
+# writes nonsense LaTeX, and the code or the figure is lost). It can also call a whole boxed
+# exercise (prose, code, equations, margin notes) one "code" block. The hybrid VLM layout splits
+# those regions correctly. This pass replaces such a pipeline block with the hybrid blocks inside
+# it, BEFORE merge(). Code tokens then come from the PDF text layer, never from the VLM.
+
+RELABEL_KINDS = ("text", "code", "equation", "image", "table", "chart", "list")
+MONO_FONT = re.compile(
+    r"consolas|courier|mono(?!type)|menlo|monaco|inconsolata|sourcecode|firacode|"
+    r"codenewroman|cmtt|typewriter|lucidaconsole|lucida-console|nimbusmon|cursor|txtt|lettergothic",
+    re.I,
+)
+INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+ALGO_OPEN = re.compile(r"\s*<div\b[^>]*\bmineru-algorithm\b[^>]*>\s*$")
+COMMENT_START = re.compile(r"\s*(#|//|/\*|--|;|%)")  # a code comment, in any font
+
+# One text-layer line: (center x, center y, text, monospace share 0..1, text-layer block number).
+# Centers are in MinerU's 0-1000 page frame.
+Row = tuple[float, float, str, float, int]
+LinesAt = Callable[[int, list[float]], list[Row]]
+
+
+def _bb(d: dict[str, Any]) -> list[float] | None:
+    return Block.from_dict(d).bbox
+
+
+def _inside(inner: list[float] | None, outer: list[float] | None) -> float:
+    """Share of `inner`'s area that lies inside `outer` (0 when either box is missing)."""
+    if not inner or not outer:
+        return 0.0
+    x0, y0 = max(inner[0], outer[0]), max(inner[1], outer[1])
+    x1, y1 = min(inner[2], outer[2]), min(inner[3], outer[3])
+    area = (inner[2] - inner[0]) * (inner[3] - inner[1])
+    if x1 <= x0 or y1 <= y0 or area <= 0:
+        return 0.0
+    return (x1 - x0) * (y1 - y0) / area
+
+
+def _lead(text: str) -> int:
+    """Width of the leading spaces of one code line."""
+    t = text.translate(INVISIBLE).expandtabs(4)
+    return len(t) - len(t.lstrip(" "))
+
+
+def page_lines(
+    doc: Any, pno: int, cache: dict[int, list[Row]], say: Callable[[str], None]
+) -> list[Row]:
+    """Every text-layer line of page `pno`, top to bottom. A rotated or unreadable page gives no
+    lines (said once): MinerU's frame is the rotated page, so its centers would not line up."""
+    if pno not in cache:
+        rows: list[Row] = []
+        if 0 <= pno < doc.page_count:
+            try:
+                pg = doc[pno]
+                if pg.rotation:
+                    say(
+                        f"layout relabel: page {pno} is rotated {pg.rotation}°, text layer not used"
+                    )
+                else:
+                    w, h = pg.rect.width, pg.rect.height
+                    for bi, blk in enumerate(pg.get_text("dict")["blocks"]):
+                        for ln in blk.get("lines", []):
+                            spans = ln["spans"]
+                            chars = sum(len(s["text"].strip()) for s in spans)
+                            if not chars:
+                                continue
+                            mono = sum(
+                                len(s["text"].strip())
+                                for s in spans
+                                if s.get("flags", 0) & 8 or MONO_FONT.search(s["font"])
+                            )  # flag bit 3 = the font says it is monospaced
+                            text = "".join(s["text"] for s in spans).translate(INVISIBLE).rstrip()
+                            x0, y0, x1, y1 = ln["bbox"]
+                            rows.append(
+                                ((x0 + x1) * 500 / w, (y0 + y1) * 500 / h, text, mono / chars, bi)
+                            )
+            except Exception as e:  # an unreadable page must not stop the book; said, not hidden
+                say(f"layout relabel: page {pno} unreadable, skipped: {e!r}")
+                rows = []
+        rows.sort(key=lambda r: (round(r[1]), r[0]))  # content-stream order is not reading order
+        cache[pno] = rows
+    return cache[pno]
+
+
+def _in_box(row: Row, bb: list[float], pad: float = 5) -> bool:
+    return bb[0] - pad <= row[0] <= bb[2] + pad and bb[1] - pad <= row[1] <= bb[3] + pad
+
+
+def code_from_rows(rows: list[Row], tol: float = 4) -> str:
+    """A code body from text-layer rows: top to bottom, fragments on one baseline (center y within
+    `tol`) joined left to right. Listing numbers and callout markers go, as on the pipeline path."""
+    lines: list[tuple[float, list[Row]]] = []
+    for r in sorted(rows, key=lambda r: (r[1], r[0])):
+        if lines and abs(lines[-1][0] - r[1]) <= tol:
+            lines[-1][1].append(r)
+        else:
+            lines.append((r[1], [r]))
+    body = "\n".join(
+        " ".join(x[2] if i == 0 else x[2].strip() for i, x in enumerate(sorted(frags)))
+        for _, frags in lines
+    )
+    return strip_callouts(strip_listing_numbers(body))
+
+
+def _fence_lang(body: str | None) -> str:
+    m = re.match(r"\s*```([\w+#-]*)", body or "")
+    return m.group(1) if m else ""
+
+
+def strip_algorithm_html(body: str | None) -> str:
+    """A hybrid 'algorithm' code body is wrapped in <div class="mineru-algorithm">: drop that
+    wrapper only (its first line and the last </div>). Any other HTML is code and stays."""
+    lines = (body or "").strip("\n").split("\n")
+    if lines and ALGO_OPEN.match(lines[0]):
+        lines = lines[1:]
+        if lines and lines[-1].strip() == "</div>":
+            lines = lines[:-1]
+    return "\n".join(lines).strip("\n")
+
+
+def _annotations(
+    rows: list[Row], page: int, bb: list[float], src: str, imgdir: str, label: str
+) -> dict[str, Any]:
+    """One text block from margin-note rows, grouped by their text-layer block."""
+    groups: dict[int, list[str]] = {}
+    for r in rows:
+        groups.setdefault(r[4], []).append(r[2].strip())
+    text = label + ": " + " · ".join(" ".join(v) for v in groups.values())
+    return {
+        "type": "text",
+        "abs_page": page,
+        "bbox": bb,
+        "_relabel": src,
+        "_imgdir": imgdir,
+        "text": text,
+    }
+
+
+def _language(h: dict[str, Any]) -> str:
+    sub = h.get("sub_type") if h.get("sub_type") not in ("algorithm", "code") else ""
+    return _fence_lang(h.get("code_body")) or sub or ""
+
+
+def _reading_order(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Top to bottom, but a note in the column to the right of a code part follows that code."""
+
+    def key(h: dict[str, Any]) -> tuple[float, int, float]:
+        hb = _bb(h) or [0.0, 0.0, 0.0, 0.0]
+        if h["type"] != "code":
+            for c in parts:
+                cb = _bb(c)
+                if c is h or c["type"] != "code" or not cb or hb[0] < cb[2] - 5:
+                    continue
+                if min(hb[3], cb[3]) - max(hb[1], cb[1]) > 0.5 * (hb[3] - hb[1]):
+                    return (cb[1], 1, hb[0])
+        return (hb[1], 0, hb[0])
+
+    return sorted(parts, key=key)
+
+
+def _indent_trusted(body: str) -> bool:
+    """The text layer drew this body's indentation as spaces: some line is indented, and every
+    indent is even. One stray space before a line (lead 1) is position noise, not indentation."""
+    leads = [_lead(x) for x in body.split("\n") if x.strip()]
+    nonzero = [n for n in leads if n]
+    return bool(nonzero) and all(n % 2 == 0 for n in nonzero)
+
+
+def relabel_from_hybrid(
+    base: list[dict[str, Any]], hybrid: list[dict[str, Any]], lines_at: LinesAt
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Replace a mislabeled pipeline equation or code block with the hybrid blocks inside it.
+
+    `lines_at(page, bbox)` gives the PDF text-layer rows inside a box. A row is code-like at a
+    monospace share >= 0.5 and pure code at >= 0.95.
+
+    - equation: hybrid has NO equation there, but a code, image, chart or table block.
+    - code: hybrid splits the region into text AND code. A code region that hybrid reads as text
+      only (serif pseudocode, a prose box) keeps the pipeline block.
+
+    Only hybrid parts mostly INSIDE the pipeline block are adopted, each once, and the rows of a
+    code part are clipped to the pipeline block: nothing outside the block can repeat. Every
+    text-layer row of the pipeline block is placed by position. The relabel is refused when:
+    a pure-code row is in no adopted code part, or a code-like row is in no adopted part; an
+    adopted code part of a pipeline code block has no monospace row (the pipeline's tokens beat
+    VLM-only code); a hybrid block of a kind that render() cannot show lies in the region. Prose
+    rows in no part (a margin column the hybrid crop left out) become one 'Code annotations'
+    paragraph. Rows in hybrid's header and footer boxes are dropped."""
+    hy: dict[int, list[dict[str, Any]]] = {}
+    chrome: dict[int, list[list[float]]] = {}  # running header/footer/page-number boxes
+    other: dict[int, list[list[float]]] = {}  # asides, footnotes, ...: no form in render()
+    for h in hybrid:
+        hb = _bb(h)
+        if not hb:
+            continue
+        page_h = int(h.get("abs_page", 0))
+        if h.get("type") in DROP:
+            chrome.setdefault(page_h, []).append(hb)
+        elif h.get("type") == "code" and not h.get("code_body"):
+            continue  # an empty code block: merge() could not match it either
+        elif h.get("type") in RELABEL_KINDS:
+            hy.setdefault(page_h, []).append(h)
+        else:
+            other.setdefault(page_h, []).append(hb)
+    st = dict(
+        eq_to_code=0,
+        eq_to_figure=0,
+        code_split=0,
+        refused=0,
+        code_from_textlayer=0,
+        code_hybrid_only=0,
+    )
+    out: list[dict[str, Any]] = []
+    used: set[int] = set()
+    for b in base:
+        t, bb = b.get("type"), _bb(b)
+        page = int(b.get("abs_page", 0))
+        if t not in ("equation", "code") or not bb:
+            out.append(b)
+            continue
+        cands = [
+            h
+            for h in hy.get(page, [])
+            if id(h) not in used
+            and _inside(_bb(h), bb)
+            > (0.8 if h["type"] in ("code", "image", "chart", "table") else 0.95)
+        ]  # code rows are clipped to bb below; text cannot be, so it must lie inside
+        kinds = {h["type"] for h in cands}
+        if t == "equation":
+            ok = bool(kinds & {"code", "image", "chart", "table"}) and "equation" not in kinds
+        else:
+            ok = "text" in kinds and "code" in kinds
+        if not ok:
+            out.append(b)
+            continue
+        if any(_inside(o, bb) > 0.5 for o in other.get(page, [])):
+            st["refused"] += 1  # its content would be lost
+            out.append(b)
+            continue
+        parts = _reading_order(cands)
+        boxes = [_bb(h) or bb for h in parts]
+        code_boxes = [x for x, h in zip(boxes, parts, strict=True) if h["type"] == "code"]
+        lost, notes = False, []
+        for r in lines_at(page, bb):
+            if not _in_box(r, bb, pad=0):
+                continue  # a neighbour's line near the edge: its own block renders it
+            if not r[2].strip() or any(_in_box(r, c, pad=0) for c in chrome.get(page, [])):
+                continue  # a running header that the pipeline box swallowed
+            if any(_in_box(r, cb) for cb in code_boxes):
+                continue
+            in_part = any(_in_box(r, x) for x in boxes)
+            if r[3] >= 0.95 or (r[3] >= 0.5 and not in_part):
+                lost = True
+                break
+            if r[3] < 0.5 and not in_part:
+                notes.append(r)
+        new: list[dict[str, Any]] = []
+        n_tl = n_hy = 0
+        for h, hbox in zip(parts, boxes, strict=True):
+            if lost:
+                break
+            n = dict(h)
+            n["_relabel"] = t
+            if h["type"] != "code":
+                new.append(n)
+                continue
+            rows = [r for r in lines_at(page, hbox) if r[2].strip() and _in_box(r, bb, pad=0)]
+            spans: dict[int, tuple[float, float]] = {}  # text-layer block -> y range of its code
+            for r in rows:
+                if r[3] >= 0.5:
+                    lo, hi = spans.get(r[4], (r[1], r[1]))
+                    spans[r[4]] = (min(lo, r[1]), max(hi, r[1]))
+            # a serif line BETWEEN code lines of one block is code, and so is a comment on the line
+            # right after them; a prose sentence after them is not
+            code = [
+                r
+                for r in rows
+                if r[4] in spans
+                and (
+                    spans[r[4]][0] <= r[1] <= spans[r[4]][1]
+                    or (spans[r[4]][1] < r[1] <= spans[r[4]][1] + 25 and COMMENT_START.match(r[2]))
+                )
+            ]
+            others = [x for x, p in zip(boxes, parts, strict=True) if p is not h]
+            inner = [r for r in rows if r not in code and not any(_in_box(r, x) for x in others)]
+            n["sub_type"] = _language(h)
+            if spans:
+                n["code_body"] = code_from_rows(code)
+                n["_tl_code"] = True
+                n_tl += 1
+            elif t == "code":
+                lost = True  # VLM-only code never replaces the pipeline's text-layer tokens
+                break
+            else:
+                n["code_body"] = strip_algorithm_html(h.get("code_body"))
+                n["_hy_code_only"] = True
+                n_hy += 1
+            new.append(n)
+            if spans and inner:
+                new.append(
+                    _annotations(inner, page, hbox, t, h.get("_imgdir", ""), "Code annotations")
+                )
+        if lost:
+            st["refused"] += 1
+            out.append(b)
+            continue
+        if notes:
+            label = "Code annotations" if "code" in kinds else "Figure text"
+            new.append(_annotations(notes, page, bb, t, b.get("_imgdir", ""), label))
+        used.update(id(h) for h in parts)
+        st["code_from_textlayer"] += n_tl
+        st["code_hybrid_only"] += n_hy
+        if t == "equation":
+            st["eq_to_code" if "code" in kinds else "eq_to_figure"] += 1
+        else:
+            st["code_split"] += 1
+        out.extend(new)
+    return out, st
+
+
 def merge(
     base: list[dict[str, Any]],
     hybrid: list[dict[str, Any]],
@@ -988,6 +1309,8 @@ def merge(
         code_flagged=0,
         code_pipeline_only=0,
         code_indent_flagged=0,
+        code_textlayer=0,
+        code_hybrid_only=0,
     )
     for b in base_blocks:
         t = b.type
@@ -1015,11 +1338,27 @@ def merge(
                 st["eq_kept"] += 1
         elif t == "code":
             # base `b` = pipeline block (byte-correct tokens); `m` = hybrid match (correct indentation).
+            tl_code = bool(
+                b.raw.get("_tl_code")
+            )  # body from the PDF text layer (relabel_from_hybrid)
+            if tl_code and _indent_trusted(b.code_body):
+                b.code_path = "textlayer"  # tokens AND indentation from the text layer: keep as is
+                st["code_textlayer"] += 1
+                final.append(b.to_dict())
+                continue
+            if b.raw.get("_hy_code_only"):
+                b.code_path = "hybrid_only"  # no text layer to check against; render() warns
+                st["code_hybrid_only"] += 1
+                final.append(b.to_dict())
+                continue
             m = best(hy["code"].get(b.abs_page, []), b, contain_ok=True)
             if m:
                 hy_body = m.code_body
                 pi_body = b.code_body
-                b.sub_type = m.raw.get("sub_type", b.raw.get("sub_type"))
+                if tl_code:  # relabel already chose the language; never the HTML-wrapped body
+                    hy_body = strip_algorithm_html(hy_body)
+                else:
+                    b.sub_type = m.raw.get("sub_type", b.raw.get("sub_type"))
                 if norm_code(pi_body) == norm_code(hy_body):
                     b.code_body = hy_body
                     b.code_path = "verified"
@@ -1035,6 +1374,9 @@ def merge(
                     b.reindented = reindented
                     b.code_path = "flagged"
                     st["code_flagged"] += 1
+            elif tl_code:  # a flat text-layer body, already cleaned: a second strip could eat code
+                b.code_path = "textlayer"
+                st["code_textlayer"] += 1
             else:  # no hybrid on this page: pipeline only, strip noise
                 b.code_body = strip_callouts(strip_listing_numbers(b.code_body))
                 b.code_path = "pipeline_only"
@@ -1194,7 +1536,9 @@ def render(b: Block) -> str:
     if t == "code":
         body = b.code_body
         flag = ""
-        if b.code_flag:  # divergence: displayed body is now the pipeline (correct) tokens
+        if b.raw.get("_hy_code_only"):  # nothing in the PDF vouched for these tokens
+            flag = "<!-- code-verify: code from the hybrid VLM only (no monospace text layer to check the tokens); verify manually. -->\n"
+        elif b.code_flag:  # divergence: displayed body is now the pipeline (correct) tokens
             how = (
                 "re-indented from hybrid" if b.reindented else "verbatim (indentation approximate)"
             )
@@ -1402,6 +1746,14 @@ def convert_book(
         wm = detect_watermarks(base, total)
         if wm:
             say(f"watermark(s) auto-detected: {[w[:50] for w in wm]}")
+        with pymupdf.open(pdf_path) as doc:
+            rows_cache: dict[int, list[Row]] = {}
+            base, relabel_stats = relabel_from_hybrid(
+                base,
+                hybrid,
+                lambda p, bb: [r for r in page_lines(doc, p, rows_cache, say) if _in_box(r, bb)],
+            )
+        say(f"layout relabel: {relabel_stats}")
         final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2)
         with pymupdf.open(pdf_path) as doc:
             toc_l1 = toc_level1(doc)

@@ -40,6 +40,13 @@ listing numbers, captions, and markdown escapes stripped; long base64/key blobs 
   [`code-verify` comment](../reference/output-layout.md#code-verify-markers). Counted `code_flagged`.
 - **no hybrid match** → use the pipeline body as-is. Counted `code_pipeline_only`.
 
+Before this, a **layout relabel** step checks the pipeline's block types against the hybrid layout.
+The pipeline layout model can call a code listing or a figure an equation, or a boxed exercise one
+code block. When the hybrid blocks inside such a block show code, a figure or a split box, they
+replace it. Code that comes from this step takes its tokens and indentation from the PDF text layer
+(`code_textlayer`). Code with no monospace text layer keeps the VLM tokens with a code-verify comment
+(`code_hybrid_only`). The step never runs when it would lose a code line of the text layer.
+
 The result: you never get hallucinated code silently. Divergences are preserved as pipeline truth and
 visibly flagged.
 

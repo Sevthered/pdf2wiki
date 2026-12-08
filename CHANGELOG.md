@@ -7,6 +7,20 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- **Code and figures that the pipeline called equations.** The pipeline layout model can mark a code
+  listing or a figure as an equation. Its formula OCR then writes LaTeX that has no meaning, and the
+  code or the figure is lost. The model can also mark a boxed exercise as one code block. The prose,
+  the code and the margin notes then go into one fence, and the code loses its indentation. Now
+  `convert` compares each pipeline equation and code block with the hybrid layout of the same area.
+  When the hybrid pass shows code, a figure or a split box there, the hybrid blocks replace the
+  pipeline block. The code tokens and the indentation come from the PDF text layer, not from the
+  VLM. Margin notes go into one `Code annotations:` paragraph after the code. The step keeps the
+  pipeline block when a code line of the PDF text layer would be lost. It also keeps a pipeline code
+  block when the hybrid code has no monospace text to check it. A pipeline equation over code that
+  has no monospace text becomes VLM code with a `code-verify` comment. Only hybrid blocks that are
+  almost fully inside the pipeline block are used, so no text can occur two times.
+  `pdf2wiki qa flags` shows these VLM-only blocks in a new `vlm-only` column. The cloud path
+  (`--mineru-cloud`) does not use this step yet.
 - **A stop by a signal (#168).** A SIGTERM or SIGHUP during a MinerU pass ended the command with a
   Python traceback and exit code 1. Now the command gives one line on stderr, such as
   `stopped by signal 15 (SIGTERM)`, and then ends by that signal: the shell gives 143 for SIGTERM

@@ -299,10 +299,11 @@ def _cmd_qa_flagged(a: argparse.Namespace, cfg: Any) -> int:
     if not unsorted:
         return 2
     reports = sorted(unsorted, key=lambda r: r["flagged"], reverse=True)
-    print(f"{'flagged':>7} {'diverged':>8} {'indent':>6} {'code':>5}  book")
+    print(f"{'flagged':>7} {'diverged':>8} {'indent':>6} {'vlm-only':>8} {'code':>5}  book")
     for r in reports:
         print(
-            f"{r['flagged']:>7} {r['diverged']:>8} {r['indent_suspect']:>6} {r['code_blocks']:>5}  {r['name']}"
+            f"{r['flagged']:>7} {r['diverged']:>8} {r['indent_suspect']:>6} "
+            f"{r['hybrid_only']:>8} {r['code_blocks']:>5}  {r['name']}"
         )
     if len(reports) == 1:  # single book -> also list the blocks to eyeball
         print()
@@ -618,7 +619,7 @@ def _main(argv: list[str] | None) -> int:
     p.set_defaults(fn=_cmd_qa_review)
     p = qsub.add_parser(
         "flags",
-        help="report the code blocks that the merge flagged (diverged or indent), "
+        help="report the code blocks that the merge flagged (diverged, indent or vlm-only), "
         "from blocks.json, ranked across books",
     )
     p.add_argument("blocks", nargs="+", help="one or more converted-book blocks.json paths")

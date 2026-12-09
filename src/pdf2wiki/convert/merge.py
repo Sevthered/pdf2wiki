@@ -31,8 +31,9 @@ import signal
 import subprocess
 import textwrap
 import threading
+import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
@@ -991,9 +992,7 @@ def page_lines(
             try:
                 pg = doc[pno]
                 if pg.rotation:
-                    say(
-                        f"layout relabel: page {pno} is rotated {pg.rotation}°, text layer not used"
-                    )
+                    say(f"text layer: page {pno} is rotated {pg.rotation}°, not used")
                 else:
                     w, h = pg.rect.width, pg.rect.height
                     for bi, blk in enumerate(pg.get_text("dict")["blocks"]):
@@ -1013,7 +1012,7 @@ def page_lines(
                                 ((x0 + x1) * 500 / w, (y0 + y1) * 500 / h, text, mono / chars, bi)
                             )
             except Exception as e:  # an unreadable page must not stop the book; said, not hidden
-                say(f"layout relabel: page {pno} unreadable, skipped: {e!r}")
+                say(f"text layer: page {pno} unreadable, skipped: {e!r}")
                 rows = []
         rows.sort(key=lambda r: (round(r[1]), r[0]))  # content-stream order is not reading order
         cache[pno] = rows
@@ -1104,6 +1103,99 @@ def _indent_trusted(body: str) -> bool:
     return bool(nonzero) and all(n % 2 == 0 for n in nonzero)
 
 
+REPLACEMENT = chr(0xFFFD)  # what MinerU's text extraction writes for a character it cannot map
+MATH_ALNUM = range(
+    0x1D400, 0x1D800
+)  # Mathematical Alphanumeric Symbols: math italic T, bold x, ...
+_INLINE_MATH = re.compile(r"\$[^$]*\$")
+# An inline formula opens with '$' and no space or '{' after it, and closes with '$' and no space
+# before it. Thus two prices ('costs $5 and x^2 for $10'), a shell line ("grep '^a' $IN | sed $OUT")
+# and '${PATH}' are no formula. The U+FFFD repair uses the same two guards.
+_MATH_OPEN = r"\$(?![\s{])"
+_MATH_CLOSE = r"(?<!\s)\$"
+# a '$' span is math only when it also holds LaTeX: a command (\in), a superscript (^) or a braced
+# subscript (_{). Shell and PHP variables ($HOME, $DIR_NAME, $1) never count.
+LATEX_SPAN = re.compile(_MATH_OPEN + r"[^$\n]*(?:\\[A-Za-z]|\^|_\{)[^$\n]*" + _MATH_CLOSE)
+_TAIL_FENCE = re.compile(r"\n[ \t]*```[ \t]*$")
+_DIGITS = re.compile(r"\d+")
+# a numbered result title: '1.20 definition: ...', '7.65 example: ...' (number + LOWERCASE word, the
+# style of books that number every result), or 'Theorem 3.1 ...' / 'Definition 2.4 ...'
+RESULT_TITLE = re.compile(
+    r"\s*(?:\d{1,2}\.\d{1,3}\s+[a-z]|(?i:theorem|definition|lemma|corollary|"
+    r"proposition|example|exercise|notation)\s+\d)"
+)
+_LEAD_FENCE = re.compile(r"\s*```[^\n]*\n")
+_WORD = re.compile(r"[A-Za-z]{3,}")
+_HTML_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9]*\b[^<>]*>")
+
+
+def _math_box(b: dict[str, Any], parts: list[dict[str, Any]], rows: list[Row]) -> bool:
+    """A pipeline 'code' block that is really a boxed theorem, definition or example.
+
+    All of these must be true: no text-layer row in the block is monospace; the block holds math
+    (a LaTeX span in its body or in a hybrid part, a hybrid equation or table part, or a U+FFFD
+    where the text layer has a mathematical alphanumeric); no line after the first is indented
+    (indented lines are pseudocode); its lines are PROSE (median length
+    >= 40: wrapped text, where pseudocode has short lines), or it opens with a numbered result
+    title ('1.20 definition:', 'Theorem 3.1'); the hybrid text and the text layer hold the same
+    words in both directions (>= 95 % of the words of 3+ letters of each are in the other), so a
+    VLM that changes or skips a line never replaces the PDF's prose; and they hold the same
+    numbers. With no hybrid words to check, the box is refused."""
+    if not rows or any(r[3] >= 0.5 for r in rows):
+        return False
+    body = str(b.get("code_body") or "")
+    lost_math = REPLACEMENT in body and any(ord(c) in MATH_ALNUM for r in rows for c in r[2])
+    has_math = (
+        bool(LATEX_SPAN.search(body))
+        or lost_math
+        or any(
+            h["type"] in ("equation", "table") or LATEX_SPAN.search(h.get("text") or "")
+            for h in parts
+        )
+    )
+    if not has_math:
+        return False
+    head = _LEAD_FENCE.sub("", body, count=1) if body.lstrip().startswith("```") else body
+    head = _TAIL_FENCE.sub("", head.rstrip())  # fence lines are no prose lines
+    if any(x[:1] in (" ", "\t") for x in head.split("\n")[1:] if x.strip()):
+        return False  # indented lines: pseudocode. A prose box is flush-left
+    lens = sorted(len(x.strip()) for x in head.split("\n") if x.strip())
+    titled = bool(RESULT_TITLE.match(head))
+    if not lens or (lens[len(lens) // 2] < 40 and not titled):
+        return False
+    # a math letter is its own word in the text layer: 'smare' with math s and m is 's m are'
+    spaced = [
+        unicodedata.normalize("NFKC", "".join(f" {c} " if ord(c) > 0xFFFF else c for c in r[2]))
+        for r in rows
+    ]
+    layer_words = [w.lower() for x in spaced for w in _WORD.findall(x)]
+    hy_words: list[str] = []
+    hy_raw: list[str] = []
+    for h in parts:
+        if h["type"] not in ("text", "list", "table", "equation"):
+            continue
+        raw = " ".join(
+            [h.get("text") or "", h.get("table_body") or ""]
+            + [str(x) for x in h.get("list_items") or []]
+        )
+        hy_raw.append(_HTML_TAG.sub(" ", raw))
+        if h["type"] != "equation":
+            hy_words += [
+                w.lower() for w in _WORD.findall(_HTML_TAG.sub(" ", _INLINE_MATH.sub(" ", raw)))
+            ]
+    if not hy_words:
+        return False  # nothing to check
+    layer_set, hy_set = set(layer_words), set(hy_words)
+    if sum(w in layer_set for w in hy_words) < 0.95 * len(hy_words):
+        return False  # VLM words that the PDF does not have
+    if sum(w in hy_set for w in layer_words) < 0.95 * len(layer_words):
+        return False  # PDF words that the VLM skipped
+    # numbers, also inside formulas: the VLM must not change 'n > 2' to 'n > 3'
+    layer_nums = Counter(n for x in spaced for n in _DIGITS.findall(x))
+    hy_nums = Counter(n for x in hy_raw for n in _DIGITS.findall(x))
+    return layer_nums == hy_nums
+
+
 def relabel_from_hybrid(
     base: list[dict[str, Any]], hybrid: list[dict[str, Any]], lines_at: LinesAt
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -1114,19 +1206,23 @@ def relabel_from_hybrid(
 
     - equation: hybrid has NO equation there, but a code, image, chart or table block.
     - code: hybrid splits the region into text AND code. A code region that hybrid reads as text
-      only (serif pseudocode, a prose box) keeps the pipeline block.
+      only (serif pseudocode, a prose box) keeps the pipeline block, unless it is a math box
+      (_math_box: a boxed theorem or definition). Then the hybrid parts replace it, and a hybrid
+      heading in it becomes a bold title, never a heading.
 
     Only hybrid parts mostly INSIDE the pipeline block are adopted, each once, and the rows of a
     code part are clipped to the pipeline block: nothing outside the block can repeat. Every
     text-layer row of the pipeline block is placed by position. The relabel is refused when:
     a pure-code row is in no adopted code part, or a code-like row is in no adopted part; an
     adopted code part of a pipeline code block has no monospace row (the pipeline's tokens beat
-    VLM-only code); a hybrid block of a kind that render() cannot show lies in the region. Prose
-    rows in no part (a margin column the hybrid crop left out) become one 'Code annotations'
-    paragraph. Rows in hybrid's header and footer boxes are dropped."""
+    VLM-only code); a hybrid block of a kind that the relabel does not adopt (not in
+    RELABEL_KINDS) lies in the region. Prose rows in no part (a margin column the hybrid crop left
+    out) become one paragraph with a label: 'Code annotations' when the adopted parts hold code,
+    'Figure text' when a pipeline equation became a figure, and 'Box text' when a math box became
+    text. Rows in hybrid's header and footer boxes are dropped."""
     hy: dict[int, list[dict[str, Any]]] = {}
     chrome: dict[int, list[list[float]]] = {}  # running header/footer/page-number boxes
-    other: dict[int, list[list[float]]] = {}  # asides, footnotes, ...: no form in render()
+    other: dict[int, list[list[float]]] = {}  # a kind the relabel does not adopt (asides, ...)
     for h in hybrid:
         hb = _bb(h)
         if not hb:
@@ -1144,6 +1240,7 @@ def relabel_from_hybrid(
         eq_to_code=0,
         eq_to_figure=0,
         code_split=0,
+        box_to_text=0,
         refused=0,
         code_from_textlayer=0,
         code_hybrid_only=0,
@@ -1164,10 +1261,20 @@ def relabel_from_hybrid(
             > (0.8 if h["type"] in ("code", "image", "chart", "table") else 0.95)
         ]  # code rows are clipped to bb below; text cannot be, so it must lie inside
         kinds = {h["type"] for h in cands}
+        box = False
         if t == "equation":
             ok = bool(kinds & {"code", "image", "chart", "table"}) and "equation" not in kinds
         else:
             ok = "text" in kinds and "code" in kinds
+            if not ok and kinds and kinds <= {"text", "equation", "list", "table"}:
+                inside = [
+                    r
+                    for r in lines_at(page, bb)
+                    if _in_box(r, bb, pad=0)
+                    and r[2].strip()
+                    and not any(_in_box(r, c, pad=0) for c in chrome.get(page, []))
+                ]  # as in the row loop below: a running header the pipeline box swallowed
+                ok = box = _math_box(b, cands, inside)
         if not ok:
             out.append(b)
             continue
@@ -1199,6 +1306,15 @@ def relabel_from_hybrid(
                 break
             n = dict(h)
             n["_relabel"] = t
+            if box and n.pop("text_level", None):  # a box title is bold, never a heading
+                title = (n.get("text") or "").strip()
+                if (
+                    title
+                    and "\n" not in title
+                    and not title.startswith("*")
+                    and not title.endswith("*")
+                ):
+                    n["text"] = f"**{title}**"
             if h["type"] != "code":
                 new.append(n)
                 continue
@@ -1243,7 +1359,13 @@ def relabel_from_hybrid(
             out.append(b)
             continue
         if notes:
-            label = "Code annotations" if "code" in kinds else "Figure text"
+            label = (
+                "Code annotations"
+                if "code" in kinds
+                else "Figure text"
+                if t == "equation"
+                else "Box text"
+            )
             new.append(_annotations(notes, page, bb, t, b.get("_imgdir", ""), label))
         used.update(id(h) for h in parts)
         st["code_from_textlayer"] += n_tl
@@ -1251,9 +1373,169 @@ def relabel_from_hybrid(
         if t == "equation":
             st["eq_to_code" if "code" in kinds else "eq_to_figure"] += 1
         else:
-            st["code_split"] += 1
+            st["box_to_text" if box else "code_split"] += 1
         out.extend(new)
     return out, st
+
+
+# ---------- U+FFFD repair from the PDF text layer ----------
+# MinerU's text extraction writes U+FFFD for characters it cannot map: math italic letters such as
+# U+1D447 lie above U+FFFF. Its inline-formula model turns only some of those spots into LaTeX.
+# PyMuPDF reads the same text layer correctly. Each U+FFFD of a block is aligned to the text-layer
+# rows inside the block box and replaced with the character there.
+
+_FORMULA = chr(1)  # one opaque key character for a whole inline formula
+_KEY_TOKEN = re.compile(
+    _MATH_OPEN
+    + r"(?=[^$]*[\\^_{}])[^$]*"
+    + _MATH_CLOSE  # inline LaTeX
+    + r"|\$\s*[A-Za-z0-9]\s*[;,.:]?\s*\$"  # a one-character formula: '$T ;$'
+    r'|</?(?:sup|sub|br|span|i|b|em|strong|u)(?:\s+[A-Za-z-]+="[^"]*")*\s*/?>'  # inline tag
+    r"|\\[\\$*_`#\[\]<>|~{}-]|\s+|.",  # markdown escape, space, one character
+    re.S,
+)
+FFFD_FIELDS = ("text", "code_body")  # code: the original character, so it stays byte-exact
+FFFD_LIST_FIELDS = ("list_items",)
+FFFD_COUNT_ONLY = ("table_body", "image_caption", "table_caption", "chart_caption")  # captions
+# lie OUTSIDE the block box, so they never align; a table is HTML in another order
+
+
+def _fold(c: str) -> str:
+    """NFKC fold of one character (math italic T -> 'T', math bold 0 -> '0'). A character that
+    does not fold to one character stays as it is."""
+    n = unicodedata.normalize("NFKC", c)
+    return n if len(n) == 1 else c
+
+
+def _key(text: str) -> tuple[str, list[int]]:
+    """Comparison key of a block string: an inline formula becomes one opaque mark, a markdown
+    escape loses its backslash, whitespace and HTML tags go. Returns (key, text index of each key
+    character, or -1 for a formula mark)."""
+    key: list[str] = []
+    idx: list[int] = []
+    for m in _KEY_TOKEN.finditer(text):
+        tok = m.group(0)
+        if tok.isspace() or (len(tok) > 1 and tok[0] == "<" and tok[-1] == ">"):
+            continue  # an HTML tag (<sup>) holds no characters of the text layer
+        if len(tok) > 1 and tok[0] == "$":
+            key.append(_FORMULA)
+            idx.append(-1)
+        elif len(tok) == 2 and tok[0] == "\\":
+            key.append(tok[1])
+            idx.append(m.start() + 1)
+        else:
+            key.append(tok)
+            idx.append(m.start())
+    return "".join(key), idx
+
+
+def _is_lost(c: str) -> bool:
+    return c == REPLACEMENT
+
+
+def _is_above(c: str) -> bool:
+    return ord(c) > 0xFFFF
+
+
+def _run(seq: Sequence[str], start: int, step: int, stop: int, hit: Callable[[str], bool]) -> int:
+    """Length of the run of characters for which `hit` is true, from `start` in direction `step`
+    (1 or -1), never reaching `stop`."""
+    n = 0
+    while (start + step * n - stop) * step < 0 and hit(seq[start + step * n]):
+        n += 1
+    return n
+
+
+def repair_fffd_string(text: str, ref: str, fold: bool = True) -> tuple[str, int, int]:
+    """Replace each U+FFFD of `text` with the character that the text-layer string `ref` has at
+    the aligned position. Only a character above U+FFFF (the kind MinerU's extraction loses) is
+    ever put in, NFKC-folded when `fold` is true. A U+FFFD that does not align stays.
+    Returns (new text, fixed, left)."""
+    if REPLACEMENT not in (text or ""):
+        return text, 0, 0
+    a, a_idx = _key(text)
+    orig = [c for c in ref if not c.isspace()]
+    b = "".join(_fold(c) for c in orig)
+    out = list(text)
+    fixed = 0
+
+    def put(i: int, j: int) -> None:
+        nonlocal fixed
+        ti = a_idx[i]
+        if a[i] == REPLACEMENT and ti >= 0 and out[ti] == REPLACEMENT and ord(orig[j]) > 0xFFFF:
+            out[ti] = b[j] if fold else orig[j]
+            fixed += 1
+
+    matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    for op, i1, i2, j1, j2 in matcher.get_opcodes():
+        if op != "replace":
+            continue
+        if i2 - i1 == j2 - j1:  # one to one, but only when the counts agree
+            if a[i1:i2].count(REPLACEMENT) == sum(map(_is_above, orig[j1:j2])):
+                for k in range(i2 - i1):
+                    put(i1 + k, j1 + k)
+            continue
+        # unequal lengths: an inline formula swallowed part of the stretch. A run of U+FFFD at the
+        # start (or the end) of the stretch lines up with the start (or the end) of the text layer's,
+        # but only when the text layer has a run of characters above U+FFFF of the SAME length
+        # there. 'a <U+FFFD> b' against two math letters is ambiguous: it stays.
+        n = _run(a, i1, 1, i2, _is_lost)
+        if n and n == _run(orig, j1, 1, j2, _is_above):
+            for k in range(n):
+                put(i1 + k, j1 + k)
+        m = _run(a, i2 - 1, -1, i1 + n - 1, _is_lost)
+        if m and m == _run(orig, j2 - 1, -1, j1 + n - 1, _is_above):
+            for k in range(m):
+                put(i2 - 1 - k, j2 - 1 - k)
+    new = "".join(out)
+    return new, fixed, new.count(REPLACEMENT)
+
+
+def _count_fffd(v: Any) -> int:
+    if isinstance(v, list):
+        return sum(str(x).count(REPLACEMENT) for x in v)
+    return str(v or "").count(REPLACEMENT)
+
+
+def repair_fffd(final: list[dict[str, Any]], lines_at: LinesAt) -> dict[str, int]:
+    """repair_fffd_string over the text, code body and list items of every block that holds
+    U+FFFD. `lines_at(page, bbox)` gives the text-layer rows in a box, as for relabel_from_hybrid.
+    Tables, captions and equations are counted, never repaired: the LaTeX of an equation is not
+    in the order of the text layer."""
+    st = dict(blocks=0, fixed=0, left=0, left_in_table_caption_equation=0)
+    for b in final:
+        st["left_in_table_caption_equation"] += sum(_count_fffd(b.get(f)) for f in FFFD_COUNT_ONLY)
+        if b.get("type") == "equation":
+            st["left_in_table_caption_equation"] += _count_fffd(b.get("text"))
+            continue
+        fields = [f for f in FFFD_FIELDS if isinstance(b.get(f), str) and REPLACEMENT in b[f]]
+        lists = [
+            f
+            for f in FFFD_LIST_FIELDS
+            if isinstance(b.get(f), list) and any(REPLACEMENT in str(x) for x in b[f])
+        ]
+        if not fields and not lists:
+            continue
+        st["blocks"] += 1
+        bb = _bb(b)
+        if not bb or b.get("abs_page") is None:
+            st["left"] += sum(_count_fffd(b.get(f)) for f in fields + lists)
+            continue
+        ref = " ".join(r[2] for r in lines_at(int(b["abs_page"]), bb))
+        for f in fields:
+            b[f], n, left = repair_fffd_string(b[f], ref, fold=(f != "code_body"))
+            st["fixed"] += n
+            st["left"] += left
+        for f in lists:
+            items: list[Any] = []
+            for x in b[f]:
+                if isinstance(x, str):
+                    x, n, left = repair_fffd_string(x, ref)
+                    st["fixed"] += n
+                    st["left"] += left
+                items.append(x)
+            b[f] = items
+    return st
 
 
 def merge(
@@ -1414,25 +1696,80 @@ def _norm_title(s: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", "", s)
 
 
-def toc_level1(doc: Any) -> list[tuple[str, int]]:
-    """Level-1 ToC entries as (title, 0-based page). Drops destination-less bookmarks:
-    get_toc() returns page=-1 for them, and the -1-1=-2 that results would slip past the
-    page-match window and inject/promote a synthetic H1 at the document top, corrupting the
-    chapter split."""
-    return [(t, p - 1) for lvl, t, p in doc.get_toc() if lvl == 1 and p >= 1]
+# A chapter-like bookmark: a chapter number (1 or 2 digits) that is not a section number, alone or
+# after a chapter word ('Chapter', 'Lecture', 'Lesson'), and then a space, '.', ':' or a dash. A short
+# book label can come before the chapter word. Matches '2 Drawing ...', 'Chapter 3. Case ...',
+# 'NNFS Chapter 2 - ...'. Never '1.1 ...', 'A.1 ...', 'Part 1 ...', 'Figure 1 ...', 'Step 1 ...',
+# 'Python 3 basics', '3D Graphics', '1st steps', '12a ...' or '100 Days'. Group 1 is the number.
+_DASHES = chr(0x2013) + chr(0x2014)  # en dash, em dash
+CHAPTER_LIKE = re.compile(
+    r"^\s*(?:(?:\S{1,16}\s+)?(?:chapter|lecture|lesson)\s+)?(\d{1,2})"
+    r"(?=[\s.:\-" + _DASHES + r"]|$)(?!\.\d)",
+    re.I,
+)
+# A bare chapter number before a bookmark title: '2 Drawing with 2D vectors'. Never '1.2 Foo' and
+# never '2001: A Space Odyssey'.
+BARE_NUMBER = re.compile(r"^\s*\d{1,3}\s+(?=\S)")
+
+
+def toc_chapters(doc: Any) -> list[tuple[str, int]]:
+    """Chapter bookmarks as (title, 0-based page): every level-1 entry, and the chapter-like
+    level-2 entries under a level-1 CONTAINER. A container is a Part, whatever its name ('Part 1
+    ...', 'Part One', 'I. Foundations', 'Unit 1 ...'): a level-1 entry that is not chapter-like
+    itself, with at least two chapter-like level-2 children whose numbers are all higher than the
+    last chapter number so far. That number goes up with each accepted child, and with each
+    chapter-like level-1 entry whose number is the next one in the sequence (a title such as
+    '40 Algorithms ...' does not move it). Thus children numbered from 1 under 'Exercises' after
+    chapter 10 are sections, and a chapter's children are never chapters. Without this, a whole
+    Part became one chapter file.
+    Sections ('1.1 ...') under a chapter and Part intros ('Part II overview') are never added.
+
+    Drops destination-less bookmarks: get_toc() returns page=-1 for them, and the -1-1=-2 that
+    results would slip past the page-match window and inject/promote a synthetic H1 at the document
+    top, corrupting the chapter split."""
+    toc = doc.get_toc()
+    out: list[tuple[str, int]] = []
+    last = 0  # the last chapter number of the sequence so far
+    for i, (lvl, title, page) in enumerate(toc):
+        if lvl != 1:
+            continue
+        if page >= 1:
+            out.append((title, page - 1))
+        own = CHAPTER_LIKE.match(title)
+        if own:  # a chapter: never a container
+            if int(own.group(1)) == last + 1:
+                last += 1
+            continue
+        kids: list[tuple[str, int]] = []
+        nums: list[int] = []
+        for lvl2, t2, p2 in toc[i + 1 :]:
+            if lvl2 == 1:
+                break
+            km = CHAPTER_LIKE.match(t2)
+            if lvl2 == 2 and km:
+                nums.append(int(km.group(1)))
+                if p2 >= 1:
+                    kids.append((t2, p2 - 1))
+        if len(nums) >= 2 and all(n > last for n in nums):
+            out.extend(kids)
+            last = max(nums)
+    return out
 
 
 def normalize_chapters_from_toc(
-    final: list[dict[str, Any]], toc_l1: list[tuple[str, int]]
+    final: list[dict[str, Any]], toc_ch: list[tuple[str, int]]
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Fix heading levels using the PDF's own table of contents (level-1 bookmarks) — the ground
-    truth for chapter boundaries. Layout models mistag chapter headings (real chapters come out
+    """Fix heading levels using the PDF's own table of contents (the chapter bookmarks from
+    toc_chapters: level 1, and the chapters nested under Parts) — the ground truth for chapter
+    boundaries. Layout models mistag chapter headings (real chapters come out
     H2 or plain text; section headings get promoted to H1), which breaks any downstream
     H1-boundary chapter split.
 
-    For each ToC level-1 entry (title, 0-based page):
+    For each chapter entry (title, 0-based page):
       - a text block near that page whose title matches -> promoted to level 1 and given the
-        canonical ToC title (stable, prefixed filenames downstream);
+        canonical ToC title (stable, prefixed filenames downstream). A bookmark with a bare chapter
+        number ('2 Drawing ...') also matches the bare title ('Drawing ...'), but only on the
+        entry's own page or the next: 'Introduction' must not match the end of the preface;
       - no matching block, but the page produced text -> a synthetic level-1 heading is inserted
         (the layout model dropped the heading entirely);
       - a bare cover/image page with no text -> skipped.
@@ -1442,10 +1779,11 @@ def normalize_chapters_from_toc(
     matched_ids: set[int] = set()
     matched = 0
     inserts: list[tuple[int, dict[str, Any]]] = []
-    for title, page in toc_l1:
+    for title, page in toc_ch:
         want = _norm_title(title)
         if not want:
             continue
+        bare = _norm_title(BARE_NUMBER.sub("", title))  # bookmark '2 Drawing', page '## Drawing'
         hit: dict[str, Any] | None = None
         for b in final:
             if id(b) in matched_ids or b.get("type") != "text":
@@ -1454,6 +1792,14 @@ def normalize_chapters_from_toc(
             if page - 1 <= ap <= page + 2 and _norm_title(b.get("text")) == want:
                 hit = b
                 break
+        if hit is None and bare and bare != want:  # fallback only, and only on its own pages
+            for b in final:
+                if id(b) in matched_ids or b.get("type") != "text":
+                    continue
+                ap = int(b.get("abs_page", -99))
+                if page <= ap <= page + 1 and _norm_title(b.get("text")) == bare:
+                    hit = b
+                    break
         if hit is not None:
             hit["text_level"] = 1
             hit["text"] = title.strip()
@@ -1748,17 +2094,17 @@ def convert_book(
             say(f"watermark(s) auto-detected: {[w[:50] for w in wm]}")
         with pymupdf.open(pdf_path) as doc:
             rows_cache: dict[int, list[Row]] = {}
-            base, relabel_stats = relabel_from_hybrid(
-                base,
-                hybrid,
-                lambda p, bb: [r for r in page_lines(doc, p, rows_cache, say) if _in_box(r, bb)],
-            )
-        say(f"layout relabel: {relabel_stats}")
-        final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2)
-        with pymupdf.open(pdf_path) as doc:
-            toc_l1 = toc_level1(doc)
-        if toc_l1:
-            final, toc_stats = normalize_chapters_from_toc(final, toc_l1)
+
+            def lines_at(p: int, bb: list[float]) -> list[Row]:
+                return [r for r in page_lines(doc, p, rows_cache, say) if _in_box(r, bb)]
+
+            base, relabel_stats = relabel_from_hybrid(base, hybrid, lines_at)
+            say(f"layout relabel: {relabel_stats}")
+            final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2)
+            say(f"U+FFFD repair: {repair_fffd(final, lines_at)}")
+            toc_ch = toc_chapters(doc)
+        if toc_ch:
+            final, toc_stats = normalize_chapters_from_toc(final, toc_ch)
             say(f"chapter normalize from ToC: {toc_stats}")
         collect_images(final, work)
         md = "\n\n".join(render(Block.from_dict(b)) for b in final)

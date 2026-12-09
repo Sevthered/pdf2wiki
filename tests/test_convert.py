@@ -29,7 +29,7 @@ from pdf2wiki.convert.merge import (
     strip_callouts,
     strip_fence,
     strip_listing_numbers,
-    toc_level1,
+    toc_chapters,
     transplant_indent,
 )
 
@@ -451,7 +451,7 @@ def test_toc_skips_textless_cover_pages():
     assert stats["toc_inserted"] == 0  # no synthetic heading on image-only page
 
 
-def test_toc_level1_drops_destinationless_bookmarks():
+def test_toc_chapters_drops_destinationless_bookmarks():
     class Doc:
         def get_toc(self):
             return [
@@ -461,9 +461,9 @@ def test_toc_level1_drops_destinationless_bookmarks():
                 [1, "Chapter Two", 30],
             ]
 
-    assert toc_level1(Doc()) == [("Chapter One", 9), ("Chapter Two", 29)]
+    assert toc_chapters(Doc()) == [("Chapter One", 9), ("Chapter Two", 29)]
     # regression: the dropped entry must not become page -2 (which injects a spurious H1 at top)
-    assert all(p >= 0 for _, p in toc_level1(Doc()))
+    assert all(p >= 0 for _, p in toc_chapters(Doc()))
 
 
 def test_render_emits_code_verify_flag():

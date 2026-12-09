@@ -47,8 +47,31 @@ replace it. Code that comes from this step takes its tokens and indentation from
 (`code_textlayer`). Code with no monospace text layer keeps the VLM tokens with a code-verify comment
 (`code_hybrid_only`). The step never runs when it would lose a code line of the text layer.
 
+The relabel also finds a boxed theorem, definition or example that the pipeline marked as code. Such
+a box has no monospace text, holds math, and has prose lines or a numbered title such as
+`1.20 definition:`. Its lines are not indented, because indented lines are pseudocode. Math is a
+LaTeX formula, not a shell variable such as `$HOME`.
+
+The hybrid text replaces the code block (`box_to_text`) only when it agrees with the text layer. At
+least 95 % of the words of each must be in the other, and the numbers must be the same. The title of
+the box becomes bold text, not a heading.
+
 The result: you never get hallucinated code silently. Divergences are preserved as pipeline truth and
 visibly flagged.
+
+## Characters the extraction lost
+
+MinerU writes U+FFFD for a character above U+FFFF, such as a math italic letter. After the merge, the
+converter compares each text block, list item and code block with the PDF text-layer lines in its box.
+It writes the text-layer character at the position of each U+FFFD. Only a character above U+FFFF
+replaces a U+FFFD.
+
+In prose, the character is NFKC-folded, so a math italic T becomes `T`. In code, the original
+character stays, so the code stays byte-exact. The converter compares each part that differs from
+the text layer. The U+FFFD characters in the part stay when their number is not the number of
+characters above U+FFFF in the text layer. The converter only counts
+the U+FFFD characters in captions, tables and equations, because their text is not in the order of
+the text layer.
 
 ## The coverage gate
 
@@ -64,3 +87,12 @@ Finally, the PDF's own level-1 bookmarks (its table of contents) correct chapter
 headings are promoted to H1 with the canonical ToC title, a synthetic H1 is inserted where the heading
 was dropped, and — only when there is enough corroborating evidence — spurious H1s are demoted. This is
 what lets [`chapter_split`](../reference/phase5-steps.md) cut the book at the right places.
+
+Some books put their chapters under Part bookmarks. A level-1 bookmark with two or more chapter-like
+level-2 bookmarks is a Part, when it is not chapter-like itself. A chapter-like bookmark starts with a
+chapter number, alone or after `Chapter`, `Lecture` or `Lesson`. The numbers of the children must be
+higher than the last chapter number so far. The chapter-like level-2 bookmarks of a Part are also
+chapter boundaries.
+
+A bookmark with a bare chapter number, such as `2 Drawing with 2D vectors`, also matches the heading
+`Drawing with 2D vectors` on its page or on the next page.

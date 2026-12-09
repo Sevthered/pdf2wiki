@@ -109,6 +109,10 @@ These comments are invisible in rendered Markdown. See
 | `code_textlayer` | Code blocks from the layout relabel, with tokens and indentation from the PDF text layer. |
 | `code_hybrid_only` | Code blocks from the layout relabel with no text layer to check them (marked). |
 | `eq_to_code` / `eq_to_figure` / `code_split` / `refused` | Layout relabel: equations that became code or a figure, code blocks split into hybrid parts, relabels refused. |
+| `box_to_text` | Layout relabel: theorem, definition and example boxes that changed from a code block to hybrid text. |
+| `blocks` | U+FFFD repair: blocks with a U+FFFD in their text, code or list items. |
+| `fixed` / `left` | U+FFFD repair: U+FFFD characters replaced from the PDF text layer, and U+FFFD characters that stay in text, lists and code. |
+| `left_in_table_caption_equation` | U+FFFD repair: U+FFFD characters in tables, captions and equations. The converter does not repair these. |
 | `table_swapped` / `table_kept` | Tables where a hybrid grid replaced the base / was kept. |
 | `mermaid_attached` | Images that gained a hybrid-transcribed Mermaid diagram. |
 | `eq_swapped` / `eq_kept` | Equations where hybrid LaTeX replaced the base / was kept. |

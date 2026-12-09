@@ -7,6 +7,52 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at
+  level 1 and the chapters are at level 2. `convert` used only the level-1 bookmarks, so each Part
+  became one chapter file. Now a level-1 bookmark that is not chapter-like, with two or more
+  chapter-like level-2 bookmarks, is a Part. Its chapters are also chapter boundaries. A
+  chapter-like level-1 bookmark is a chapter, and its children are never chapters. A chapter-like
+  bookmark starts with a
+  chapter number, alone or after `Chapter`, `Lecture` or `Lesson`. The number has one or two
+  digits, and a space, a period, a colon or a dash comes after it. Examples are
+  `2 Drawing with 2D vectors` and `Chapter 3. Lists`. `Figure 1 Overview`, `Step 1 Install`,
+  `3D Graphics`, `100 Days` and `1.1 Solving` are not chapter-like. The children find the Parts,
+  not the word "Part". Thus `Part One`, `I. Foundations` and `Unit 1 Foundations` are Parts too.
+  The numbers of the children must be higher than the last chapter number so far. That number
+  goes up with each chapter of a Part, and with each level-1 chapter that has the next number.
+  Thus children that start again at 1 under `Exercises` after chapter 10 are sections, not
+  chapters. A book title such as `40 Algorithms Every Programmer Should Know` does not change the
+  chapter number. A bookmark with a bare chapter number also matches the heading without the
+  number: `2 Drawing with 2D vectors` matches `Drawing with 2D vectors`. This
+  match is only on the page of the bookmark or on the next page.
+- **Math letters lost as U+FFFD.** MinerU writes U+FFFD for a character above U+FFFF, such as a
+  math italic letter. The PDF text layer has the correct character. Now `convert` aligns each
+  U+FFFD in a text block, a list item or a code block with the text-layer lines in the same box.
+  It writes the character from the text layer at that position. In prose, the character is
+  NFKC-folded: a math italic T becomes `T`. In code, the original character stays, so the code
+  stays byte-exact. Only a character above U+FFFF replaces a U+FFFD. `convert` compares each
+  part that differs from the text layer. The U+FFFD characters in the part stay when their number
+  is not the number of characters above U+FFFF in the text layer. `convert` does not repair
+  captions, tables and equations. The `convert` log gives the counts. The cloud path
+  (`--mineru-cloud`) does not repair U+FFFD yet.
+- **Theorem boxes in code fences.** The pipeline layout model can mark a boxed theorem, a
+  definition or an example as a code block. The layout relabel now replaces such a block with the
+  hybrid text when all of these conditions are true:
+  - No text-layer line in the box is monospace.
+  - The box holds math. Math is a LaTeX formula, a hybrid equation or table, or a U+FFFD where the
+    text layer has a math letter. A LaTeX formula is a `$` span with a command, `^` or `_{`. No
+    space comes after the opening `$` or before the closing `$`. A shell or PHP variable, such as
+    `$HOME` or `${PATH}`, is not math. Two prices, such as `$5 and x^2 for $10`, are not math.
+  - No line after the first line is indented. Indented lines are pseudocode.
+  - The lines are prose, with a median length of 40 characters or more. The fence lines do not
+    count. A numbered title such as `1.20 definition:` or `Theorem 3.1` cancels this length rule.
+  - At least 95 % of the hybrid words are in the text layer, and at least 95 % of the text-layer
+    words are in the hybrid text. Thus a VLM that adds or skips a line does not change the text.
+  - The hybrid text and the text layer have the same numbers.
+
+  A running header inside the box does not count against these checks.
+
+  The title of the box becomes bold text, not a heading. Short pseudocode with math stays code.
 - **Code and figures that the pipeline called equations.** The pipeline layout model can mark a code
   listing or a figure as an equation. Its formula OCR then writes LaTeX that has no meaning, and the
   code or the figure is lost. The model can also mark a boxed exercise as one code block. The prose,

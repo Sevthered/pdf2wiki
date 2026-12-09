@@ -653,7 +653,7 @@ def convert_book_cloud_merge(
         normalize_chapters_from_toc,
         render,
         scrub_watermarks,
-        toc_level1,
+        toc_chapters,
     )
 
     cfg = cfg or load_config()
@@ -707,9 +707,9 @@ def convert_book_cloud_merge(
         final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2)
 
         with pymupdf.open(pdf_path) as doc:  # PDF is local (we uploaded it) → ToC available
-            toc_l1 = toc_level1(doc)
-        if toc_l1:
-            final, toc_stats = normalize_chapters_from_toc(final, toc_l1)
+            toc_ch = toc_chapters(doc)
+        if toc_ch:
+            final, toc_stats = normalize_chapters_from_toc(final, toc_ch)
             say(f"chapter normalize from ToC: {toc_stats}")
 
         os.makedirs(work, exist_ok=True)

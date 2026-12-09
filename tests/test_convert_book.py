@@ -414,3 +414,43 @@ def test_a_reinstalled_binary_is_probed_again(tmp_path, monkeypatch):
     _fake_mineru_bin(tmp_path, "mineru, version 3.4.2")  # the user installs the fix in place
     os.utime(binary, ns=(1, 1))  # a new mtime, as a reinstall gives
     merge_mod.require_supported_mineru(binary, dict(os.environ), str(tmp_path))
+
+
+def test_convert_book_repairs_fffd_and_splits_parts(tmp_path, monkeypatch):
+    # the wiring of the U+FFFD repair and of the chapters nested under Part bookmarks, observed in
+    # the written markdown
+    import pymupdf
+
+    pdf = _pdf(tmp_path, pages=5)
+    with pymupdf.open(pdf) as doc:  # Parts at level 1, chapters at level 2
+        doc.set_toc(
+            [
+                [1, "Part 1 Basics", 1],
+                [2, "1 Start here", 2],
+                [2, "2 Types", 4],
+                [1, "Part 2 More", 5],
+            ]
+        )
+        doc.saveIncr()
+    fffd, math_t = chr(0xFFFD), chr(0x1D447)
+    base = [
+        _blk(0, text="Part 1 Basics"),
+        _blk(1, text="Start here"),
+        _blk(1, text=f"{fffd} is a map"),
+        _blk(2),
+        _blk(3, text="Types"),
+        _blk(4, text="Part 2 More"),
+    ]
+    _fake_passes(monkeypatch, base)
+    monkeypatch.setattr(
+        merge_mod, "page_lines", lambda doc, p, cache, say: [(50, 50, f"{math_t}is a map", 0.0, 0)]
+    )
+
+    ok, log = convert_book(pdf, "slug", str(tmp_path / "out"), cfg=_cfg(tmp_path))
+
+    assert ok is True, log
+    md = (tmp_path / "out" / "slug" / "slug.md").read_text(encoding="utf-8")
+    assert "T is a map" in md and fffd not in md
+    h1 = [ln for ln in md.split("\n") if ln.startswith("# ")]
+    assert h1 == ["# Part 1 Basics", "# 1 Start here", "# 2 Types", "# Part 2 More"], h1
+    assert "U+FFFD repair: {'blocks': 1, 'fixed': 1, 'left': 0" in log

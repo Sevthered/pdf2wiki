@@ -346,3 +346,87 @@ def test_a_numbered_book_title_does_not_stop_the_parts():
         "3 Trees",
         "4 Nets",
     ]
+
+
+# ---------- chapter words, chapter 0, a restart in each Part, separators ----------
+
+
+def test_chapter_words_keep_their_sections():
+    words = [
+        "Ch. 1 Intro",
+        "Chap. 1 Intro",
+        "Day 1 Basics",
+        "Module 1 Setup",
+        "Week 1 Start",
+        "Session 1 Go",
+        "Kapitel 1 Einleitung",
+        "Chapitre 1 Intro",
+        "Cap" + chr(0xED) + "tulo 1 Intro",
+        "Lecture 1 Intro",
+    ]
+    for ch in words:
+        toc = [(1, ch, 1), (2, "1 Install", 2), (2, "2 Run", 5)]
+        assert [t for t, _ in chapters(toc)] == [ch], ch
+    for part in ("Part 1 Basics", "Unit 1 Basics", "Book 1 Basics", "Volume 1", "Section 1 Basics"):
+        assert not m.CHAPTER_LIKE.match(part), part
+
+
+def test_separators_and_three_digits():
+    for t in ("1) Intro", "Chapter 1, Intro", "Chapter 120 Last", "Ch.1 Intro"):
+        assert m.CHAPTER_LIKE.match(t), t
+    found = m.CHAPTER_LIKE.match("Chapter 120 Last")
+    assert found and m._chapter_no(found) == 120
+    assert not m.CHAPTER_LIKE.match("120 Days")  # a bare number has 1 or 2 digits
+
+
+def test_chapter_0_starts_the_sequence():
+    toc = [(1, "Part I", 1), (2, "0 Preliminaries", 2), (2, "1 Sets", 10), (2, "2 Maps", 20)]
+    assert [t for t, _ in chapters(toc)] == ["Part I", "0 Preliminaries", "1 Sets", "2 Maps"]
+    toc = [
+        (1, "0 Preliminaries", 1),
+        (1, "1 Sets", 10),
+        (1, "Exercises", 20),
+        (2, "1 Warmup", 21),
+        (2, "2 Loops", 22),
+    ]
+    assert [t for t, _ in chapters(toc)] == ["0 Preliminaries", "1 Sets", "Exercises"]
+
+
+def test_each_part_may_start_again_with_chapter_words():
+    toc = [
+        (1, "Part 1", 1),
+        (2, "Chapter 1 A", 2),
+        (2, "Chapter 2 B", 10),
+        (1, "Part 2", 20),
+        (2, "Chapter 1 C", 21),
+        (2, "Chapter 2 D", 30),
+    ]
+    assert [t for t, _ in chapters(toc)] == [
+        "Part 1",
+        "Chapter 1 A",
+        "Chapter 2 B",
+        "Part 2",
+        "Chapter 1 C",
+        "Chapter 2 D",
+    ]
+
+
+def test_appendix_answers_and_section_labels_are_never_chapters():
+    # a book with level-1 chapters and an answers appendix that lists 'Chapter 1, ...' at level 2
+    toc = [
+        (1, "Preface", 1),
+        (1, "Chapter 1: Start", 5),
+        (1, "Chapter 2: More", 20),
+        (1, "Appendix: Answers", 40),
+        (2, "Chapter 1, Start", 41),
+        (2, "Chapter 2, More", 42),
+    ]
+    assert [t for t, _ in chapters(toc)] == [
+        "Preface",
+        "Chapter 1: Start",
+        "Chapter 2: More",
+        "Appendix: Answers",
+    ]
+    toc = [(1, "Appendix A. Answers", 50), (2, "A.1 Chapter 2", 51), (2, "A.2 Chapter 3", 52)]
+    assert [t for t, _ in chapters(toc)] == ["Appendix A. Answers"]
+    assert not m.CHAPTER_LIKE.match("A.1 Chapter 2")

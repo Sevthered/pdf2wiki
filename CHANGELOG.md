@@ -12,19 +12,22 @@ All notable changes to this project are documented here. The format is based on
   became one chapter file. Now a level-1 bookmark that is not chapter-like, with two or more
   chapter-like level-2 bookmarks, is a Part. Its chapters are also chapter boundaries. A
   chapter-like level-1 bookmark is a chapter, and its children are never chapters. A chapter-like
-  bookmark starts with a
-  chapter number, alone or after `Chapter`, `Lecture` or `Lesson`. The number has one or two
-  digits, and a space, a period, a colon or a dash comes after it. Examples are
-  `2 Drawing with 2D vectors` and `Chapter 3. Lists`. `Figure 1 Overview`, `Step 1 Install`,
-  `3D Graphics`, `100 Days` and `1.1 Solving` are not chapter-like. The children find the Parts,
-  not the word "Part". Thus `Part One`, `I. Foundations` and `Unit 1 Foundations` are Parts too.
-  The numbers of the children must be higher than the last chapter number so far. That number
-  goes up with each chapter of a Part, and with each level-1 chapter that has the next number.
-  Thus children that start again at 1 under `Exercises` after chapter 10 are sections, not
-  chapters. A book title such as `40 Algorithms Every Programmer Should Know` does not change the
-  chapter number. A bookmark with a bare chapter number also matches the heading without the
-  number: `2 Drawing with 2D vectors` matches `Drawing with 2D vectors`. This
-  match is only on the page of the bookmark or on the next page.
+  bookmark starts with a chapter number. The number is alone, with one or two digits, or comes
+  after a chapter word, with up to three digits. The chapter words are `Chapter`, `Chap.`, `Ch.`,
+  `Lecture`, `Lesson`, `Day`, `Week`, `Module`, `Session`, `Kapitel`, `Chapitre` and `Capítulo`.
+  A space, a period, a colon, a comma, a closing parenthesis or a dash comes after the number.
+  Examples are `2 Drawing with 2D vectors`, `Chapter 3. Lists` and `Ch. 1 Intro`.
+  `Figure 1 Overview`, `Step 1 Install`, `3D Graphics`, `100 Days`, `1.1 Solving` and
+  `A.1 Chapter 2` are not chapter-like. The children find the Parts, not the word "Part". Thus
+  `Part One`, `I. Foundations` and `Unit 1 Foundations` are Parts too. The numbers of the children
+  must be higher than the last chapter number so far. That number goes up with each chapter of a
+  Part, and with each level-1 chapter that has the next number. A book can start at chapter 0 or
+  chapter 1. Thus children that start again at 1 under `Exercises` after chapter 10 are sections,
+  not chapters. A book title such as `40 Algorithms Every Programmer Should Know` does not change
+  the chapter number. Each Part can start again at 1 when each child has a chapter word, such as
+  `Chapter 1`, and an earlier Part already has chapters. A bookmark with a bare chapter number
+  also matches the heading without the number: `2 Drawing with 2D vectors` matches
+  `Drawing with 2D vectors`. This match is only on the page of the bookmark or on the next page.
 - **Math letters lost as U+FFFD.** MinerU writes U+FFFD for a character above U+FFFF, such as a
   math italic letter. The PDF text layer has the correct character. Now `convert` aligns each
   U+FFFD in a text block, a list item or a code block with the text-layer lines in the same box.
@@ -40,15 +43,26 @@ All notable changes to this project are documented here. The format is based on
   hybrid text when all of these conditions are true:
   - No text-layer line in the box is monospace.
   - The box holds math. Math is a LaTeX formula, a hybrid equation or table, or a U+FFFD where the
-    text layer has a math letter. A LaTeX formula is a `$` span with a command, `^` or `_{`. No
-    space comes after the opening `$` or before the closing `$`. A shell or PHP variable, such as
+    text layer has a math letter. A LaTeX formula is a `$` span with one letter, a command, `^`, a
+    subscript or a math operator, such as `$U$`, `$x_1$` and `$a + b = b + a$`. No space comes
+    after the opening `$` or before the closing `$`. A shell or PHP variable, such as
     `$HOME` or `${PATH}`, is not math. Two prices, such as `$5 and x^2 for $10`, are not math.
+    A formula that starts with `${ \textbf`, as MinerU writes it, is math.
   - No line after the first line is indented. Indented lines are pseudocode.
   - The lines are prose, with a median length of 40 characters or more. The fence lines do not
     count. A numbered title such as `1.20 definition:` or `Theorem 3.1` cancels this length rule.
   - At least 95 % of the hybrid words are in the text layer, and at least 95 % of the text-layer
     words are in the hybrid text. Thus a VLM that adds or skips a line does not change the text.
-  - The hybrid text and the text layer have the same numbers.
+    For the second check, the hybrid words include the words in its formulas, such as `\dim`.
+    Spaced letters in braces, such as `\mathrm { s y m }`, are one word. A word that a hyphen
+    splits at the end of a text-layer line is one word, if the two parts are in the same column.
+  - The text-layer side of the two word checks and of the number check uses only the text-layer
+    lines inside a hybrid block. A margin note that no hybrid block holds becomes a `Box text:`
+    paragraph.
+  - No number is changed. `convert` compares the numbers digit by digit, because LaTeX writes
+    `2 . 3 9` and the text layer writes a subscript and a superscript as `x12`. A number is changed
+    when each side has a digit that the other side does not have. A number on one side only, such
+    as an equation number that the hybrid pass did not read, is not a change.
 
   A running header inside the box does not count against these checks.
 

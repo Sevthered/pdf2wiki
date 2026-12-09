@@ -50,11 +50,16 @@ replace it. Code that comes from this step takes its tokens and indentation from
 The relabel also finds a boxed theorem, definition or example that the pipeline marked as code. Such
 a box has no monospace text, holds math, and has prose lines or a numbered title such as
 `1.20 definition:`. Its lines are not indented, because indented lines are pseudocode. Math is a
-LaTeX formula, not a shell variable such as `$HOME`.
+formula such as `$U$`, `$x_1$` or `$a + b = b + a$`, not a shell variable such as `$HOME`.
 
 The hybrid text replaces the code block (`box_to_text`) only when it agrees with the text layer. At
-least 95 % of the words of each must be in the other, and the numbers must be the same. The title of
-the box becomes bold text, not a heading.
+least 95 % of the words of each must be in the other. The text-layer side uses only the lines inside
+a hybrid block, and a margin note outside them becomes `Box text`. For the second check, the hybrid
+words include the words in its formulas. A word that a hyphen splits at a line end is one word.
+
+No number can change. The converter compares the numbers digit by digit, because LaTeX spaces
+digits. A number on one side only is not a change. The title of the box becomes bold text, not a
+heading.
 
 The result: you never get hallucinated code silently. Divergences are preserved as pipeline truth and
 visibly flagged.
@@ -90,9 +95,10 @@ what lets [`chapter_split`](../reference/phase5-steps.md) cut the book at the ri
 
 Some books put their chapters under Part bookmarks. A level-1 bookmark with two or more chapter-like
 level-2 bookmarks is a Part, when it is not chapter-like itself. A chapter-like bookmark starts with a
-chapter number, alone or after `Chapter`, `Lecture` or `Lesson`. The numbers of the children must be
-higher than the last chapter number so far. The chapter-like level-2 bookmarks of a Part are also
-chapter boundaries.
+chapter number, alone or after a chapter word such as `Chapter`, `Ch.`, `Lecture` or `Module`. The
+numbers of the children must be higher than the last chapter number so far. When an earlier Part
+already has chapters, the children of the next Part can start again at 1 if each child has a chapter
+word. The chapter-like level-2 bookmarks of a Part are also chapter boundaries.
 
 A bookmark with a bare chapter number, such as `2 Drawing with 2D vectors`, also matches the heading
 `Drawing with 2D vectors` on its page or on the next page.

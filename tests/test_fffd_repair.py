@@ -661,3 +661,150 @@ def test_closing_fence_line_does_not_count():
     body = f"```\nSketch.\n{line}\n```"
     out, st = m.relabel_from_hybrid([blk("code", BOX, code_body=body)], hy, layer(rows))
     assert st["box_to_text"] == 1, (st, out)
+
+
+# ---------- real-book regression: a whole-book re-merge of a linear algebra book ----------
+
+
+def _one_row_box(layer_text, hy_text):
+    rows = [(500, 100, layer_text, 0.0, 0)]
+    hy = [blk("text", BOX, text=hy_text)]
+    return m.relabel_from_hybrid([blk("code", BOX, code_body=hy_text)], hy, layer(rows))
+
+
+def test_words_inside_hybrid_formulas_count():
+    # the text layer reads 'dim null T', the hybrid writes '$\dim \operatorname{null} T$'
+    out, st = _one_row_box(
+        "Suppose T is an operator on V and dim null T = dim range T for this map",
+        "Suppose $T$ is an operator on $V$ and $\\dim \\operatorname{null} T = \\dim "
+        "\\operatorname{range} T$ for this map",
+    )
+    assert st["box_to_text"] == 1, (st, out)
+
+
+def test_spaced_letters_in_braces_are_a_word():
+    # MinerU writes '\mathrm { s y m }': the letters are one word, 'sym'
+    out, st = _one_row_box(
+        "Suppose V sym is the set of symmetric forms on the space V for this book",
+        "Suppose $V_{\\mathrm { s y m }}$ is the set of symmetric forms on the space $V$ for this book",
+    )
+    assert st["box_to_text"] == 1, (st, out)
+
+
+def test_line_end_hyphen_is_joined():
+    rows = [
+        (500, 100, f"Suppose {T} {ELEM} L(V) is a linear map and v is a vec-", 0.0, 0),
+        (500, 120, "tor in the domain of the map T here", 0.0, 0),
+    ]
+    body = "Suppose $T \\in L(V)$ is a linear map and $v$ is a vec-\ntor in the domain of the map $T$ here"
+    text = "Suppose $T \\in L(V)$ is a linear map and $v$ is a vector in the domain of the map $T$ here"
+    out, st = m.relabel_from_hybrid(
+        [blk("code", BOX, code_body=body)], [blk("text", BOX, text=text)], layer(rows)
+    )
+    assert st["box_to_text"] == 1, (st, out)
+
+
+def test_a_number_on_one_side_only_is_no_change():
+    # an equation tag '(7.28)' in the margin that the hybrid left out
+    rows = [*BOX_ROWS, (850, 200, "(7.28)", 0.0, 3)]
+    out, st = m.relabel_from_hybrid([blk("code", BOX, code_body=BOX_BODY)], BOX_HY, layer(rows))
+    assert st["box_to_text"] == 1, (st, out)
+
+
+def test_digits_are_compared_one_by_one():
+    # the text layer runs a subscript into a superscript ('x12'); the hybrid writes x _ { 1 } ^ { 2 }
+    out, st = _one_row_box(
+        "Suppose x12 + y12 = 1 holds for the unit circle in this plane",
+        "Suppose $x _ { 1 } ^ { 2 } + y _ { 1 } ^ { 2 } = 1$ holds for the unit circle in this plane",
+    )
+    assert st["box_to_text"] == 1, (st, out)
+
+
+def test_braced_formula_opening_is_math_but_shell_is_not():
+    assert m.LATEX_SPAN.search("If ${ \\textbf { F } } = { \\textbf { R } }$ then")
+    assert not m.LATEX_SPAN.search("cp ${HOME}/x^2$")
+
+
+# ---------- margin rows, plain-$ formulas, digit tokens, hyphens in one column ----------
+
+
+def test_margin_note_rows_do_not_count_against_the_box():
+    # the pipeline box swallowed a margin note that no hybrid part covers: its words and numbers are
+    # not the hybrid's to match. The note is kept as 'Box text'
+    note = "The result in 1.30 involves the additive identity of V and scalar multiplication"
+    rows = [*BOX_ROWS, (150, 200, note, 0.0, 5)]
+    base = [blk("code", (100, 80, 860, 300), code_body=BOX_BODY)]
+    out, st = m.relabel_from_hybrid(base, BOX_HY, layer(rows))
+    assert st["box_to_text"] == 1, (st, out)
+    assert out[-1]["text"] == "Box text: " + note, out[-1]
+
+
+def test_plain_dollar_formula_is_math():
+    # MinerU often writes a formula with no command: '$a + b = b + a$', '$U$', '$x_1$'
+    body = "1.3 properties of complex arithmetic\ncommutativity\n$a + b = b + a$ for all a, b\nassociativity"
+    hy = [
+        blk("text", (192, 85, 858, 100), text="1.3 properties of complex arithmetic", text_level=2),
+        blk(
+            "text",
+            (192, 110, 858, 290),
+            text="commutativity $a + b = b + a$ for all a, b associativity",
+        ),
+    ]
+    rows = [
+        (500, 92, "1.3 properties of complex arithmetic", 0.0, 0),
+        (500, 150, "commutativity", 0.0, 1),
+        (500, 170, "a + b = b + a for all a, b", 0.0, 1),
+        (500, 190, "associativity", 0.0, 1),
+    ]
+    out, st = m.relabel_from_hybrid([blk("code", BOX, code_body=body)], hy, layer(rows))
+    assert st["box_to_text"] == 1, (st, out)
+    for t in ("the subspace $U$ of V", "the entry $x_1$ here", "if $a " + chr(0x2264) + " b$ then"):
+        assert m.LATEX_SPAN.search(t), t
+    for t in ("price $5 and $", "echo $HOME$PATH"):
+        assert not m.LATEX_SPAN.search(t), t
+
+
+def test_table_cell_digits_are_not_glued():
+    body = "matrix entries 1 2 3 4 of the operator T in the standard basis of the space V"
+    table = (
+        "<table><tr><td>matrix entries</td><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td>"
+        "<td>of the operator T in the standard basis of the space V</td></tr></table>"
+    )
+    rows = [(500, 100, body, 0.0, 0)]
+    hy = [blk("table", BOX, table_body=table)]
+    out, st = m.relabel_from_hybrid([blk("code", BOX, code_body=body)], hy, layer(rows))
+    assert st["box_to_text"] == 1, (st, out)
+
+
+def test_superscript_and_math_bold_digits_match_latex():
+    # the layer has '10' + superscript 2 (NFKC: '102') and math-bold digits; LaTeX has 10^{2}, \mathbf{10}
+    out, st = _one_row_box(
+        "Suppose the volume is 10" + chr(0xB2) + " cubic units for this solid here",
+        "Suppose the volume is $10^{2}$ cubic units for this solid here",
+    )
+    assert st["box_to_text"] == 1, (st, out)
+    bold_10 = chr(0x1D7CF) + chr(0x1D7CE)
+    out, st = _one_row_box(
+        f"the vector {bold_10} is the sum of the basis vectors in this space",
+        "the vector $\\mathbf{10}$ is the sum of the basis vectors in this space",
+    )
+    assert st["box_to_text"] == 1, (st, out)
+
+
+def test_hyphen_joined_within_one_column_only():
+    # a margin column interleaves with the main column by height: 'dis-' must not take the main
+    # column's next line ('space'), but its own ('tributive')
+    rows = [
+        (300, 100, f"Suppose {T} {ELEM} L(V) is a linear map on the", 0.0, 0),
+        (800, 102, "The only part of the dis-", 0.0, 5),
+        (300, 120, "space V and every vector v satisfies this rule", 0.0, 0),
+        (800, 122, "tributive property matters", 0.0, 5),
+    ]
+    main = "Suppose $T \\in L(V)$ is a linear map on the space $V$ and every vector $v$ satisfies this rule"
+    hy = [
+        blk("text", (192, 90, 600, 130), text=main),
+        blk("text", (700, 90, 858, 130), text="The only part of the distributive property matters"),
+    ]
+    body = main + "\nThe only part of the distributive property matters here"
+    out, st = m.relabel_from_hybrid([blk("code", BOX, code_body=body)], hy, layer(rows))
+    assert st["box_to_text"] == 1, (st, out)

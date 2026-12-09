@@ -1108,16 +1108,29 @@ MATH_ALNUM = range(
     0x1D400, 0x1D800
 )  # Mathematical Alphanumeric Symbols: math italic T, bold x, ...
 _INLINE_MATH = re.compile(r"\$[^$]*\$")
-# An inline formula opens with '$' and no space or '{' after it, and closes with '$' and no space
-# before it. Thus two prices ('costs $5 and x^2 for $10'), a shell line ("grep '^a' $IN | sed $OUT")
-# and '${PATH}' are no formula. The U+FFFD repair uses the same two guards.
-_MATH_OPEN = r"\$(?![\s{])"
+# An inline formula opens with '$' and no space or '{'+letter after it, and closes with '$' and no
+# space before it. Thus two prices ('costs $5 and x^2 for $10'), a shell line ("grep '^a' $IN | sed
+# $OUT") and '${PATH}' are no formula. A brace and then a space, as in '${ \textbf { F } }$', is the
+# start of a formula. The U+FFFD repair uses the same two guards.
+_MATH_OPEN = r"\$(?!\s|\{\w)"
 _MATH_CLOSE = r"(?<!\s)\$"
-# a '$' span is math only when it also holds LaTeX: a command (\in), a superscript (^) or a braced
-# subscript (_{). Shell and PHP variables ($HOME, $DIR_NAME, $1) never count.
-LATEX_SPAN = re.compile(_MATH_OPEN + r"[^$\n]*(?:\\[A-Za-z]|\^|_\{)[^$\n]*" + _MATH_CLOSE)
+# math operators that a formula can hold without a LaTeX command: = + < > and their Unicode kin
+_MATH_OPS = "=+<>" + "".join(
+    map(chr, (0x2264, 0x2265, 0x2260, 0x2208, 0x2209, 0x2282, 0x2286, 0xD7, 0xB7, 0x2212))
+)
+# a guarded '$' span is math when it is one letter ('$U$') or holds a command (\in), '^', a
+# subscript ('_{', '_1') or a math operator ('$a + b = b + a$'). Shell and PHP variables ($HOME,
+# $DIR_NAME, $1) never count.
+LATEX_SPAN = re.compile(
+    _MATH_OPEN
+    + r"(?:[A-Za-z]|[^$\n]*(?:\\[A-Za-z]|\^|_[{\d]|["
+    + _MATH_OPS
+    + r"])[^$\n]*)"
+    + _MATH_CLOSE
+)
 _TAIL_FENCE = re.compile(r"\n[ \t]*```[ \t]*$")
-_DIGITS = re.compile(r"\d+")
+_BRACED = re.compile(r"\{([^{}]*)\}")  # '\mathrm { s y m }': spaced letters, one word
+_HYPHEN_END = re.compile(r"[A-Za-z][-" + chr(0xAD) + chr(0x2010) + r"]$")  # 'vec-' at a line end
 # a numbered result title: '1.20 definition: ...', '7.65 example: ...' (number + LOWERCASE word, the
 # style of books that number every result), or 'Theorem 3.1 ...' / 'Definition 2.4 ...'
 RESULT_TITLE = re.compile(
@@ -1139,8 +1152,18 @@ def _math_box(b: dict[str, Any], parts: list[dict[str, Any]], rows: list[Row]) -
     >= 40: wrapped text, where pseudocode has short lines), or it opens with a numbered result
     title ('1.20 definition:', 'Theorem 3.1'); the hybrid text and the text layer hold the same
     words in both directions (>= 95 % of the words of 3+ letters of each are in the other), so a
-    VLM that changes or skips a line never replaces the PDF's prose; and they hold the same
-    numbers. With no hybrid words to check, the box is refused."""
+    VLM that changes or skips a line never replaces the PDF's prose; and no number is changed.
+    With no hybrid words to check, the box is refused.
+
+    Real books need three allowances, none of which lets a changed or skipped line through. The
+    second word check also takes the words inside the hybrid formulas (a LaTeX dim, a text
+    'for all', and the spaced letters 's y m' of a LaTeX mathrm read as 'sym'). The text layer's line-end hyphens are joined
+    ('vec-' + 'tor'). Numbers are compared digit by digit, because LaTeX spaces digits ('2 . 3 9')
+    and the text layer runs a subscript into a superscript ('x12'). A number is changed only when
+    one side has a digit that the other lacks AND the other side has one that the first lacks; a
+    number on one side only (an equation tag that the VLM left out) is no change. The text-layer side
+    of the word and number checks is the rows inside a hybrid part: a margin-note row in no part
+    becomes the 'Box text' paragraph."""
     if not rows or any(r[3] >= 0.5 for r in rows):
         return False
     body = str(b.get("code_body") or "")
@@ -1163,12 +1186,28 @@ def _math_box(b: dict[str, Any], parts: list[dict[str, Any]], rows: list[Row]) -
     titled = bool(RESULT_TITLE.match(head))
     if not lens or (lens[len(lens) // 2] < 40 and not titled):
         return False
+    # the text-layer side of the word and number checks: the rows inside a hybrid part. A row in
+    # no part (a margin note that the hybrid crop left out) becomes the 'Box text' paragraph
+    boxes = [hb for hb in (_bb(h) for h in parts) if hb]
+    in_parts = [r for r in rows if any(_in_box(r, hb) for hb in boxes)]
     # a math letter is its own word in the text layer: 'smare' with math s and m is 's m are'
     spaced = [
         unicodedata.normalize("NFKC", "".join(f" {c} " if ord(c) > 0xFFFF else c for c in r[2]))
-        for r in rows
+        for r in in_parts
     ]
-    layer_words = [w.lower() for x in spaced for w in _WORD.findall(x)]
+    # 'vec-' + 'tor' is 'vector', but only in one text-layer block: a margin column interleaves
+    # with the main column by height
+    columns: dict[int, list[str]] = {}
+    for r, x in zip(in_parts, spaced, strict=True):
+        columns.setdefault(r[4], []).append(x.strip())
+    joined = ""
+    for xs in columns.values():
+        col = ""
+        for x in xs:
+            hyphen = _HYPHEN_END.search(col) and x[:1].islower()
+            col = col[:-1] + x if hyphen else col + " " + x
+        joined += " " + col
+    layer_words = [w.lower() for w in _WORD.findall(joined)]
     hy_words: list[str] = []
     hy_raw: list[str] = []
     for h in parts:
@@ -1185,15 +1224,21 @@ def _math_box(b: dict[str, Any], parts: list[dict[str, Any]], rows: list[Row]) -
             ]
     if not hy_words:
         return False  # nothing to check
-    layer_set, hy_set = set(layer_words), set(hy_words)
+    layer_set = set(layer_words)
+    hy_all = {  # the hybrid words, with the words inside its formulas
+        w.lower()
+        for x in hy_raw
+        for y in (x, _BRACED.sub(lambda m: " " + m.group(1).replace(" ", "") + " ", x))
+        for w in _WORD.findall(y)
+    }
     if sum(w in layer_set for w in hy_words) < 0.95 * len(hy_words):
         return False  # VLM words that the PDF does not have
-    if sum(w in hy_set for w in layer_words) < 0.95 * len(layer_words):
+    if sum(w in hy_all for w in layer_words) < 0.95 * len(layer_words):
         return False  # PDF words that the VLM skipped
     # numbers, also inside formulas: the VLM must not change 'n > 2' to 'n > 3'
-    layer_nums = Counter(n for x in spaced for n in _DIGITS.findall(x))
-    hy_nums = Counter(n for x in hy_raw for n in _DIGITS.findall(x))
-    return layer_nums == hy_nums
+    layer_nums = Counter(c for x in spaced for c in x if "0" <= c <= "9")
+    hy_nums = Counter(c for x in hy_raw for c in x if "0" <= c <= "9")
+    return not (layer_nums - hy_nums and hy_nums - layer_nums)
 
 
 def relabel_from_hybrid(
@@ -1696,17 +1741,31 @@ def _norm_title(s: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", "", s)
 
 
-# A chapter-like bookmark: a chapter number (1 or 2 digits) that is not a section number, alone or
-# after a chapter word ('Chapter', 'Lecture', 'Lesson'), and then a space, '.', ':' or a dash. A short
-# book label can come before the chapter word. Matches '2 Drawing ...', 'Chapter 3. Case ...',
-# 'NNFS Chapter 2 - ...'. Never '1.1 ...', 'A.1 ...', 'Part 1 ...', 'Figure 1 ...', 'Step 1 ...',
-# 'Python 3 basics', '3D Graphics', '1st steps', '12a ...' or '100 Days'. Group 1 is the number.
+# A chapter-like bookmark: a chapter number that is not a section number, after a chapter word
+# ('Chapter 3', 'Ch. 1', 'Lecture 4', 'Day 2', 'Module 1', 'Kapitel 5'; up to 3 digits) or bare (1 or
+# 2 digits), and then a space, '.', ':', ',', ')', a dash or the end. A short book label with no
+# digit can come before the chapter word ('NNFS Chapter 2 - ...', never 'A.1 Chapter 2'). Matches
+# '2 Drawing ...', 'Chapter 3. Case ...'. Never '1.1 ...', 'A.1 ...', 'Part 1 ...', 'Figure 1 ...',
+# 'Step 1 ...', 'Python 3 basics', '3D Graphics', '1st steps', '12a ...' or '100 Days'. Part, Unit,
+# Book, Volume and Section are container words, never chapter words.
 _DASHES = chr(0x2013) + chr(0x2014)  # en dash, em dash
+_CHAPTER_WORDS = (
+    "chapter|chap|ch|lecture|lesson|day|week|module|session|kapitel|chapitre|capitulo|cap"
+    + chr(0xED)
+    + "tulo"
+)
 CHAPTER_LIKE = re.compile(
-    r"^\s*(?:(?:\S{1,16}\s+)?(?:chapter|lecture|lesson)\s+)?(\d{1,2})"
-    r"(?=[\s.:\-" + _DASHES + r"]|$)(?!\.\d)",
+    r"^\s*(?:(?:[^\s\d]{1,16}\s+)?(?:" + _CHAPTER_WORDS + r")\.?\s*(?P<w>\d{1,3})"
+    r"|(?P<b>\d{1,2}))(?=[\s.:,)\-" + _DASHES + r"]|$)(?!\.\d)",
     re.I,
 )
+
+
+def _chapter_no(m: re.Match[str]) -> int:
+    """The chapter number of a CHAPTER_LIKE match: after a chapter word, or bare."""
+    return int(m.group("w") or m.group("b"))
+
+
 # A bare chapter number before a bookmark title: '2 Drawing with 2D vectors'. Never '1.2 Foo' and
 # never '2001: A Space Odyssey'.
 BARE_NUMBER = re.compile(r"^\s*\d{1,3}\s+(?=\S)")
@@ -1717,11 +1776,13 @@ def toc_chapters(doc: Any) -> list[tuple[str, int]]:
     level-2 entries under a level-1 CONTAINER. A container is a Part, whatever its name ('Part 1
     ...', 'Part One', 'I. Foundations', 'Unit 1 ...'): a level-1 entry that is not chapter-like
     itself, with at least two chapter-like level-2 children whose numbers are all higher than the
-    last chapter number so far. That number goes up with each accepted child, and with each
-    chapter-like level-1 entry whose number is the next one in the sequence (a title such as
-    '40 Algorithms ...' does not move it). Thus children numbered from 1 under 'Exercises' after
-    chapter 10 are sections, and a chapter's children are never chapters. Without this, a whole
-    Part became one chapter file.
+    last chapter number so far, or that all carry a chapter word when an earlier Part already held
+    chapters ('Chapter 1 ...' under 'Part 2' when each Part starts again at 1; never 'Chapter 1, ...'
+    answers in the appendix of a book whose chapters are level 1). The last chapter number goes up
+    with each accepted child, and with each chapter-like level-1 entry whose number is the next one
+    in the sequence (a book can start at chapter 0 or 1; a title such as '40 Algorithms ...' does
+    not move it). Thus children numbered from 1 under 'Exercises' after chapter 10 are sections, and
+    a chapter's children are never chapters. Without this, a whole Part became one chapter file.
     Sections ('1.1 ...') under a chapter and Part intros ('Part II overview') are never added.
 
     Drops destination-less bookmarks: get_toc() returns page=-1 for them, and the -1-1=-2 that
@@ -1729,7 +1790,8 @@ def toc_chapters(doc: Any) -> list[tuple[str, int]]:
     top, corrupting the chapter split."""
     toc = doc.get_toc()
     out: list[tuple[str, int]] = []
-    last = 0  # the last chapter number of the sequence so far
+    last = -1  # the last chapter number of the sequence so far: -1 before the first chapter
+    in_parts = False  # an earlier Part held chapters
     for i, (lvl, title, page) in enumerate(toc):
         if lvl != 1:
             continue
@@ -1737,22 +1799,25 @@ def toc_chapters(doc: Any) -> list[tuple[str, int]]:
             out.append((title, page - 1))
         own = CHAPTER_LIKE.match(title)
         if own:  # a chapter: never a container
-            if int(own.group(1)) == last + 1:
-                last += 1
+            n = _chapter_no(own)
+            if n == last + 1 or (last == -1 and n == 1):
+                last = n
             continue
         kids: list[tuple[str, int]] = []
         nums: list[int] = []
+        worded = True  # every chapter-like child carries a chapter word
         for lvl2, t2, p2 in toc[i + 1 :]:
             if lvl2 == 1:
                 break
             km = CHAPTER_LIKE.match(t2)
             if lvl2 == 2 and km:
-                nums.append(int(km.group(1)))
+                nums.append(_chapter_no(km))
+                worded = worded and bool(km.group("w"))
                 if p2 >= 1:
                     kids.append((t2, p2 - 1))
-        if len(nums) >= 2 and all(n > last for n in nums):
+        if len(nums) >= 2 and (all(n > last for n in nums) or (worded and in_parts)):
             out.extend(kids)
-            last = max(nums)
+            last, in_parts = max(nums), True
     return out
 
 

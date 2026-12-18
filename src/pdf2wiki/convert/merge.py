@@ -950,6 +950,15 @@ MONO_FONT = re.compile(
     re.I,
 )
 INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+# Unicode spaces that a PDF can draw as code indentation: each counts as one column in the
+# text-layer pool (see _pool_lead).
+SPACES = dict.fromkeys(
+    map(
+        ord,
+        "\u00a0\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000",
+    ),
+    " ",
+)
 ALGO_OPEN = re.compile(r"\s*<div\b[^>]*\bmineru-algorithm\b[^>]*>\s*$")
 COMMENT_START = re.compile(r"\s*(#|//|/\*|--|;|%)")  # a code comment, in any font
 
@@ -1583,6 +1592,286 @@ def repair_fffd(final: list[dict[str, Any]], lines_at: LinesAt) -> dict[str, int
     return st
 
 
+# ---------- code indentation from the text layer (#183) ----------
+# The pipeline pass drops the leading whitespace of code lines, and the hybrid VLM guesses it. Its
+# guess can be valid Python with the wrong nesting, which no parse check catches. A PDF draws code
+# indentation as space glyphs in a monospace font, or places each line at its indented x position.
+# Either way the text layer is the authority: align each code block's lines to the monospace lines
+# of its page and the next one, and take their leading width.
+
+MD_ESCAPE = re.compile(r"(?<!\\)\\([$*~_`#@%&!\[\]<>|-])")
+LEGEND = re.compile(r"\s*#[A-Z]\s+\S")  # an annotation legend line under a listing: '#A Tier 1'
+MIN_EQUAL_GLYPHS = 16  # a digits-only subset (page numbers) has equal widths too: not a code font
+
+PoolEntry = tuple[str, int, bool]  # (match key, leading width, leading tab)
+
+
+def _norm_line(s: str) -> str:
+    """Match key: invisible characters, callout markers, markdown escapes and all whitespace go."""
+    return re.sub(r"\s+", "", CALLOUT.sub("", MD_ESCAPE.sub(r"\1", s.translate(INVISIBLE))))
+
+
+def _pool_lead(text: str) -> int:
+    """Leading width of a text-layer line. A Unicode space (NBSP, en, em, ideographic) counts as one
+    column, a tab as four. Only for the pool: `_lead` must not trust an NBSP-indented body, because
+    the NBSP characters would reach the output."""
+    t = text.translate(INVISIBLE).translate(SPACES).expandtabs(4)
+    return len(t) - len(t.lstrip(" "))
+
+
+def pool_entry(text: str) -> PoolEntry:
+    """(match key, leading width, leading tab) for one text-layer line."""
+    t = text.translate(INVISIBLE)
+    return _norm_line(t), _pool_lead(t), "\t" in t[: len(t) - len(t.lstrip())]
+
+
+def equal_widths(widths: Sequence[float]) -> bool:
+    """True when the used glyphs (non-zero /Widths) of a font all have one advance: a monospace font
+    that does not say so in its name or flags. A Type3 font has no name at all."""
+    used = [w for w in widths if w > 0]
+    return len(used) >= MIN_EQUAL_GLYPHS and max(used) - min(used) <= max(used) * 0.005
+
+
+def _equal_width_fonts(doc: Any, page: Any, say: Callable[[str], None]) -> set[str]:
+    """Span font names, as PyMuPDF gives them, of the page's simple fonts with equal widths.
+    PyMuPDF names a font with no /BaseFont 'Type3 (<xref> 0 R)', and a named font without its
+    subset prefix. A font that cannot be read is said and skipped: the name check still works."""
+    names: set[str] = set()
+    try:
+        fonts = page.get_fonts(full=True)
+    except Exception as e:  # said, never hidden: the name check still works for the page
+        say(f"text-layer indent: page fonts unreadable, name check only: {e!r}")
+        return names
+    for xref, _ext, _typ, base, *_ in fonts:
+        try:
+            kind, val = doc.xref_get_key(xref, "Widths")
+            if kind == "xref":
+                kind, val = "array", doc.xref_object(int(val.split()[0]), compressed=True)
+            if kind != "array":
+                continue
+            widths = [float(x) for x in val.strip("[] \n").split()]
+        except Exception as e:  # said, never hidden
+            say(f"text-layer indent: font {xref} widths unreadable, skipped: {e!r}")
+            continue
+        if equal_widths(widths):
+            names.add(base.split("+", 1)[-1] if base else f"Type3 ({xref} 0 R)")
+    return names
+
+
+def body_margin(prose_x: Sequence[float], code_x: Sequence[float]) -> float:
+    """The page's left text margin: the most common x (whole points) of its prose lines, else the
+    leftmost code line. Code is set at a fixed inset from it, so a listing that runs over a page
+    break keeps its depth on the next page, also when every line there is nested."""
+    if prose_x:
+        xs = [round(x) for x in prose_x]
+        mode = max(set(xs), key=lambda v: (xs.count(v), -v))
+        bucket = [x for x in prose_x if round(x) == mode]  # full precision: a rounded margin can
+        return sum(bucket) / len(bucket)  # shift a half-glyph inset across pages
+    return min(code_x) if code_x else 0
+
+
+def x_lead(x: float, adv: float, margin: float) -> int:
+    """The leading width that a line's position adds, in glyph advances from the page margin. A
+    listing that draws its spaces starts every line at one x, so this part is the same for the
+    whole listing and cancels in reindent_from_pool. No advance: no position information."""
+    return round((x - margin) / adv) if adv > 0 else 0
+
+
+def page_mono_lines(
+    doc: Any, pno: int, cache: dict[int, list[PoolEntry]], say: Callable[[str], None]
+) -> list[PoolEntry]:
+    """A pool entry for every monospace text line of page `pno`, in content order. Monospace = a
+    known code-font name, or a font whose glyphs all have one width. Leading width = the drawn
+    leading spaces plus x_lead of the line's first span. A page that cannot be read gives an empty
+    pool (said): this pass is optional, and the book must still finish."""
+    if pno in cache:
+        return cache[pno]
+    out: list[PoolEntry] = []
+    if 0 <= pno < doc.page_count:
+        try:
+            page = doc[pno]
+            blocks = page.get_text("dict")["blocks"]
+        except Exception as e:  # said, never hidden
+            say(f"text-layer indent: page {pno} unreadable, skipped: {e!r}")
+            cache[pno] = out
+            return out
+        equal = _equal_width_fonts(doc, page, say)
+        positional = not page.rotation  # a rotated page stacks its lines along x
+        rows: list[tuple[str, float | None, float, tuple[str, float]]] = []
+        prose_x: list[float] = []
+        for blk in blocks:
+            for ln in blk.get("lines", []):
+                spans = ln["spans"]
+                chars = sum(len(s["text"].strip()) for s in spans)
+                if not chars:
+                    continue
+                is_mono = [bool(MONO_FONT.search(s["font"]) or s["font"] in equal) for s in spans]
+                mono = sum(len(s["text"].strip()) for s, m in zip(spans, is_mono, strict=True) if m)
+                text = "".join(s["text"] for s in spans)
+                if mono * 2 < chars:
+                    if chars >= 20 and not LEGEND.match(text):  # a legend sits at the code inset
+                        prose_x.append(ln["bbox"][0])
+                    continue
+                # x = the pen position of the line's first span, in any font and with its drawn
+                # spaces: a code line can take one symbol ('@') from another font, and drawn spaces
+                # must not count twice. A leading digits-only span in a font that is not monospace
+                # is a line-number gutter, not code. The advance comes from a monospace span.
+                k = 0
+                while k < len(spans) - 1 and not is_mono[k] and spans[k]["text"].strip().isdigit():
+                    k += 1
+                x0 = spans[k].get("origin", spans[k]["bbox"])[0]
+                ms = next(s for s, m in zip(spans, is_mono, strict=True) if m)
+                mx = ms.get("origin", ms["bbox"])[0]
+                adv = (ms["bbox"][2] - mx) / len(ms["text"]) if len(ms["text"]) > 1 else 0
+                horizontal = tuple(round(v, 3) for v in ln.get("dir", (1, 0))) == (1, 0)
+                rows.append(
+                    (
+                        text,
+                        x0 if positional and horizontal else None,
+                        adv,
+                        (ms["font"], round(ms["size"], 1)),
+                    )
+                )
+        margin = body_margin(prose_x, [x for _, x, _, _ in rows if x is not None])
+        by_font: dict[tuple[str, float], list[float]] = {}
+        for _, _, a, f in rows:
+            if a > 0:
+                by_font.setdefault(f, []).append(a)
+        advs = sorted(a for _, _, a, _ in rows if a > 0)
+        page_adv = advs[len(advs) // 2] if advs else 0
+        for text, x, _, f in rows:
+            # the median advance of the line's font and size on the page, else the page median: the
+            # measure of one line wobbles, and a margin far from the code multiplies the wobble
+            same = sorted(by_font.get(f, []))
+            adv = same[len(same) // 2] if same else page_adv
+            key, lead, tab = pool_entry(text)
+            out.append((key, lead + (x_lead(x, adv, margin) if x is not None else 0), tab))
+    cache[pno] = out
+    return out
+
+
+def _parse_part(body: str) -> str:
+    """What indent_suspect sees: markdown escapes undone (pipeline bodies still carry them) and the
+    REPL output tail cut at the first bare `>>>` line (it never parses)."""
+    out = []
+    for ln in MD_ESCAPE.sub(r"\1", body or "").split("\n"):
+        if ln.strip() == ">>>":
+            break
+        out.append(ln)
+    return "\n".join(out)
+
+
+def reindent_from_pool(
+    body: str, pool: list[PoolEntry], skip_leading: bool = True
+) -> tuple[str, str]:
+    """The pure core of textlayer_indent. `body` = a code body (it can carry its own ``` fence);
+    `pool` = text-layer entries in content order. Returns (new_body, verdict). The body changes
+    only on a 'fixed' or '_unparsed' verdict. Verdicts:
+
+    - fixed / same: every non-empty line matched one contiguous run of the pool, every such run has
+      the same relative indentation, and that indentation is not flat;
+    - partial: a line found no twin in such a run, so the text layer cannot vouch;
+    - noindent: the run is flat, so the code is flat;
+    - suspect: a Python-like block that parses as it is, but not with the text-layer indentation;
+    - tabs: tab indentation in the text layer or the block, never rewritten as spaces;
+    - empty: no code lines.
+
+    'fixed' and 'same' get an '_unparsed' suffix when the block fails the parse check before AND
+    after: the text-layer body is applied (no worse than before), but not vouched for.
+
+    `skip_leading=False` for a body with VLM tokens: there a leading line with no twin can be a
+    code line that the VLM changed, so it must block the match."""
+    lines = (body or "").split("\n")
+    idx = [i for i, ln in enumerate(lines) if ln.strip() and not ln.strip().startswith("```")]
+    # Body-font text that the pipeline block swallowed keeps its place and does not block the
+    # match: LEADING lines with no monospace twin anywhere in the pool (a wrapped caption tail, a
+    # running header) and TRAILING legend lines ('#A Working memory tier'). Any other line must
+    # match: a '#X axis' comment inside the code is code.
+    have = {e[0] for e in pool}
+    while skip_leading and idx and _norm_line(lines[idx[0]]) not in have:
+        idx.pop(0)
+    while idx and LEGEND.match(lines[idx[-1]]):
+        idx.pop()
+    if not idx:
+        return body, "empty"
+    want = [_norm_line(lines[i]) for i in idx]
+    keys = [e[0] for e in pool]
+    n = len(want)
+    runs = [j for j in range(len(keys) - n + 1) if keys[j : j + n] == want]  # contiguous, in order
+    if not runs:
+        return body, "partial"
+    shapes = set()
+    for j in runs:
+        w = [pool[j + k][1] for k in range(n)]
+        shapes.add(tuple(x - min(w) for x in w))  # a shared margin (listing in a list) is not code
+    if len(shapes) > 1:  # twins with different nesting: no way to tell which is this block
+        return body, "partial"
+    if any(pool[j + k][2] for j in runs for k in range(n)) or any(
+        lines[i].startswith("\t") for i in idx
+    ):
+        return body, "tabs"  # Makefile recipes, gofmt: spaces would break them
+    got = list(shapes.pop())
+    if not any(got):
+        return body, "noindent"
+    new = list(lines)
+    for k, i in enumerate(idx):
+        new[i] = " " * got[k] + lines[i].strip()
+    new_body = "\n".join(new)
+    new_bad = indent_suspect(_parse_part(new_body))
+    if new_bad and not indent_suspect(_parse_part(body)):
+        return body, "suspect"
+    return new_body, ("same" if new_body == body else "fixed") + ("_unparsed" if new_bad else "")
+
+
+def textlayer_indent(
+    final: list[dict[str, Any]], doc: Any, say: Callable[[str], None]
+) -> dict[str, int]:
+    """Re-indent every code block from the text layer of its page and the next one (a block can
+    run over a page break). Sets `_ti` when the text layer gave the indentation, and `_tok_ok` when
+    every line matched a text-layer run. Returns the verdict counts."""
+    st = dict(
+        fixed=0,
+        same=0,
+        fixed_unparsed=0,
+        same_unparsed=0,
+        partial=0,
+        noindent=0,
+        suspect=0,
+        tabs=0,
+        nomono=0,
+        nopage=0,
+    )
+    cache: dict[int, list[PoolEntry]] = {}
+    for d in final:
+        b = Block.from_dict(d)
+        if b.type != "code":
+            continue
+        if d.get("abs_page") is None:
+            st["nopage"] += 1
+            continue
+        p = int(d["abs_page"])
+        pool = page_mono_lines(doc, p, cache, say) + page_mono_lines(doc, p + 1, cache, say)
+        if not pool:
+            st["nomono"] += 1
+            continue
+        # VLM-only tokens: a leading line with no twin can be a VLM typo, never body-font text
+        new, verdict = reindent_from_pool(
+            b.code_body, pool, skip_leading=not b.raw.get("_hy_code_only")
+        )
+        if verdict == "empty":
+            continue
+        st[verdict] += 1
+        if verdict in ("fixed", "same", "noindent") or verdict.endswith("_unparsed"):
+            b.tokens_vouched = True  # every line matched a contiguous text-layer run
+        if verdict in ("fixed", "same"):
+            b.code_body = new
+            b.text_layer_indent = True
+        elif verdict.endswith("_unparsed"):
+            b.code_body = new
+            b.text_layer_indent = "unparsed"
+    return st
+
+
 def merge(
     base: list[dict[str, Any]],
     hybrid: list[dict[str, Any]],
@@ -1947,16 +2236,26 @@ def render(b: Block) -> str:
     if t == "code":
         body = b.code_body
         flag = ""
-        if b.raw.get("_hy_code_only"):  # nothing in the PDF vouched for these tokens
+        ti = b.text_layer_indent
+        if b.raw.get("_hy_code_only") and not b.tokens_vouched:  # nothing in the PDF vouched
             flag = "<!-- code-verify: code from the hybrid VLM only (no monospace text layer to check the tokens); verify manually. -->\n"
         elif b.code_flag:  # divergence: displayed body is now the pipeline (correct) tokens
-            how = (
-                "re-indented from hybrid" if b.reindented else "verbatim (indentation approximate)"
-            )
+            if ti == "unparsed":
+                how = "indented from the PDF text layer (still fails a Python parse check; verify manually)"
+            elif ti:
+                how = "indented from the PDF text layer"
+            else:
+                how = (
+                    "re-indented from hybrid"
+                    if b.reindented
+                    else "verbatim (indentation approximate)"
+                )
             flag = f"<!-- code-verify: hybrid VLM diverged from text layer; showing pipeline tokens {how}. -->\n"
-        elif (
-            b.indent_flag
-        ):  # tokens matched, but hybrid indentation looks broken (ast-parse failed)
+        elif ti == "unparsed":  # text-layer indent applied, the block still does not parse
+            flag = "<!-- code-verify: indented from the PDF text layer; still fails a Python parse check; verify manually. -->\n"
+        elif b.indent_flag and ti is not True:
+            # tokens matched, but the hybrid indentation looks broken (ast-parse failed); the text
+            # layer settles it when it can
             flag = "<!-- code-verify: hybrid indentation may be broken (failed a Python indent sanity check); verify manually. -->\n"
         from ..phase5.fences import blocks as fence_blocks  # lazy: keep phase 5 off this path
         from ..phase5.fences import fence_for
@@ -2166,6 +2465,7 @@ def convert_book(
             base, relabel_stats = relabel_from_hybrid(base, hybrid, lines_at)
             say(f"layout relabel: {relabel_stats}")
             final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2)
+            say(f"text-layer indent: {textlayer_indent(final, doc, say)}")
             say(f"U+FFFD repair: {repair_fffd(final, lines_at)}")
             toc_ch = toc_chapters(doc)
         if toc_ch:

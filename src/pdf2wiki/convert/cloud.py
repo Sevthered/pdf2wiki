@@ -653,6 +653,7 @@ def convert_book_cloud_merge(
         normalize_chapters_from_toc,
         render,
         scrub_watermarks,
+        textlayer_indent,
         toc_chapters,
     )
 
@@ -706,7 +707,8 @@ def convert_book_cloud_merge(
             say(f"watermark(s) auto-detected: {[w[:50] for w in wm]}")
         final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2)
 
-        with pymupdf.open(pdf_path) as doc:  # PDF is local (we uploaded it) → ToC available
+        with pymupdf.open(pdf_path) as doc:  # PDF is local (we uploaded it) → text layer, ToC
+            say(f"text-layer indent: {textlayer_indent(final, doc, say)}")
             toc_ch = toc_chapters(doc)
         if toc_ch:
             final, toc_stats = normalize_chapters_from_toc(final, toc_ch)

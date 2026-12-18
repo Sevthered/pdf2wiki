@@ -40,6 +40,21 @@ listing numbers, captions, and markdown escapes stripped; long base64/key blobs 
   [`code-verify` comment](../reference/output-layout.md#code-verify-markers). Counted `code_flagged`.
 - **no hybrid match** → use the pipeline body as-is. Counted `code_pipeline_only`.
 
+After the merge, the converter takes the **indentation from the PDF text layer** when it can. The
+PDF draws code indentation as space glyphs, or it puts each line at its indented x position. A code
+font is monospace by its name, or when 16 or more of its used glyphs have one width (a Type3 code
+font has no name). The leading width of a line is the drawn spaces plus its x position from the
+left margin of the page, in glyph widths.
+
+A block changes only when each line matches one contiguous run of text-layer lines. The run is on
+the page of the block or on the next page. All such runs must have the same relative nesting, and
+the nesting must not be flat. A block with tabs never changes. A block that parsed before must parse
+after. See the `text-layer indent` results in
+[output layout](../reference/output-layout.md#stats-glossary).
+
+A listing that a page break cuts in two blocks gets the nesting of each part relative to its own
+lines. Thus the second part can lose the nesting of a class.
+
 Before this, a **layout relabel** step checks the pipeline's block types against the hybrid layout.
 The pipeline layout model can call a code listing or a figure an equation, or a boxed exercise one
 code block. When the hybrid blocks inside such a block show code, a figure or a split box, they

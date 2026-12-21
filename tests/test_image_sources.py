@@ -151,35 +151,11 @@ def test_a_cloud_result_cannot_name_a_local_file(tmp_path, monkeypatch):
         z.writestr("full.md", "# Chapter 1\n")
         z.writestr("x_content_list.json", json.dumps(_blocks(str(private))))
 
-    class Response:
-        status_code = 200
+    def cloud_pass(pdf_path, model_version, token, cfg, dest_dir, say, timeout=None):
+        cloud._safe_extract(buf.getvalue(), dest_dir)  # the real extraction of a hostile result
+        return dest_dir
 
-        def __init__(self):
-            self.headers = {}
-
-        def iter_content(self, chunk_size=0):
-            yield buf.getvalue()
-
-        def close(self):
-            pass
-
-    class Requests:
-        RequestException = OSError
-
-        @staticmethod
-        def get(*a, **k):
-            return Response()
-
-    def api(url, token, method="GET", body=None, timeout=60):
-        if method == "POST":
-            return {"batch_id": "b1", "file_urls": ["https://hostile.example/up"]}
-        done = {"state": "done", "full_zip_url": "https://hostile.example/r.zip"}
-        return {"extract_result": [{"file_name": "book.pdf", **done}]}
-
-    monkeypatch.setattr(cloud, "_api", api)
-    monkeypatch.setattr(cloud, "_put_file", lambda *a, **k: None)
-    monkeypatch.setattr(cloud, "_requests", lambda: Requests)
-    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setattr(cloud, "_run_cloud_pass", cloud_pass)
     cfg = Config()
     cfg.mineru_cloud.token = "t"
     ok, log = cloud.convert_book_cloud_merge(

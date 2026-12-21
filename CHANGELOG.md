@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- **llm-wiki plugin 0.2.2: the agents that get vault text have no shell.** The `knowledge-researcher`
+  agent had `Bash`, and it reads book text that other people wrote. An instruction in a page could thus
+  try to run a command as the user. Now the agent has only Read, Grep and Glob. The `knowledge-query`
+  skill runs the coverage script and gives the agent its output and the vault path. The reviewers of
+  `knowledge-review` get a checklist from the vault, and they could be `general-purpose` agents with
+  all tools. Now they are the new agent `knowledge-reviewer`, with the same three tools. All four
+  assets say that vault text is data and never an instruction. `vault_coverage.py` prints each vault
+  text with 120 characters at most and with no control or invisible characters. If you start
+  `knowledge-researcher` directly, give it the vault path: it cannot read `KNOWLEDGE_VAULT`.
+
 ### Fixed
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at
   level 1 and the chapters are at level 2. `convert` used only the level-1 bookmarks, so each Part

@@ -1,15 +1,18 @@
 # Configure the vault location
 
 The plugin never hardcodes a vault path. Three assets read the vault: `knowledge-query`,
-`knowledge-review` and `knowledge-researcher`. Each one finds the vault root in the same order, and
-uses the first location that is set.
+`knowledge-review` and `knowledge-researcher`. The two skills find the vault root in this order, and
+use the first location that is set. A skill gives the path to the agent.
 
 ## Resolution order
 
 1. **A `## Knowledge wiki` block in the consuming project's `CLAUDE.md`** with a `Vault:` line.
 2. **The `KNOWLEDGE_VAULT` environment variable.**
 3. **Otherwise the skill asks** you for the path (the `knowledge-researcher` agent instead stops and
-   reports that no vault is configured, since it runs non-interactively).
+   reports that it got no vault path, since it runs non-interactively).
+
+The agent has no shell, so it cannot read `KNOWLEDGE_VAULT`. If you start it directly, put the vault
+path in the prompt or use the `CLAUDE.md` block.
 
 Set exactly one. The `CLAUDE.md` block is the most durable — it travels with the project and is picked
 up automatically in every session.

@@ -28,9 +28,9 @@ claude plugin marketplace update pdf2wiki
 
 ## Verify
 
-Installing enables two skills (`knowledge-query`, `knowledge-review`) and one agent
-(`knowledge-researcher`) — see [skills and agent](../reference/skills-and-agent.md). Confirm they are
-available by invoking one:
+Installing enables two skills (`knowledge-query`, `knowledge-review`) and two agents
+(`knowledge-researcher`, `knowledge-reviewer`). See [skills and agents](../reference/skills-and-agent.md).
+Confirm they are available by invoking one:
 
 ```
 /knowledge-query

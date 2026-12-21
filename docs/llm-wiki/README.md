@@ -13,7 +13,7 @@ An ingest step writes those pages from the chapters, and the plugin reads them. 
 `wiki/` folder stops the coverage check with an error. A `wiki/` folder with no pages gives a warning,
 and every topic is not covered.
 
-The plugin ships the **query side only** — two skills and one agent. Ingest tooling is a later release.
+The plugin ships the **query side only** — two skills and two agents. Ingest tooling is a later release.
 
 The documentation is organized by what you are trying to do.
 
@@ -31,7 +31,7 @@ Start here if the plugin is new to you.
 
 ## [Reference](reference/) — find the facts
 
-- [Skills and agent](reference/skills-and-agent.md) — precise reference for all three assets.
+- [Skills and agents](reference/skills-and-agent.md) — precise reference for all four assets.
 - [Vault layout](reference/vault-layout.md) — the directories, files, and trust markers the plugin expects.
 
 ## [Explanation](explanation/) — understand why

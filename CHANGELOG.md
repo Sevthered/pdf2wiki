@@ -6,7 +6,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- **The cloud conversion does not follow a redirect.** pdf2wiki checked that each URL is `https`, but
+  only before the first request. A hostile server could answer with a redirect to `http://` or to an
+  internal address, and pdf2wiki sent the PDF there again. Now the API call, the upload and the
+  download stop at a redirect, and the message names the host. The API token was not sent to the
+  new address. An API answer can have 16 MiB at most.
+- **A presigned URL does not reach the log.** When an upload or a download failed, the message held the
+  full URL with its signature. Now it holds the host, the path and the system error, such as
+  `Connection refused`. A password in `base_url`, and a token or a signature that the server
+  quotes in its answer, do not reach the log either. For a refused upload, the message has the error
+  code of the storage, such as `SignatureDoesNotMatch`, and not its full text.
+
 ### Fixed
+- **A malformed cloud answer gives a message, not a traceback.** This applies to an answer that is not
+  JSON or has another shape, to a damaged result ZIP, and to results that pdf2wiki cannot merge.
+  When the damaged file is in the cache, the message names the folder to delete. An answer with status
+  200 that is not JSON is now a temporary error, so one HTML page from a gateway does not end a
+  conversion. Control characters in a message of the server do not reach the terminal.
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at
   level 1 and the chapters are at level 2. `convert` used only the level-1 bookmarks, so each Part
   became one chapter file. Now a level-1 bookmark that is not chapter-like, with two or more

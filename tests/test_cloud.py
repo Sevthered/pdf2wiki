@@ -8,7 +8,6 @@ import io
 import os
 import sys
 import zipfile
-from typing import ClassVar
 
 import pytest
 
@@ -91,31 +90,13 @@ def test_convert_cloud_happy_path(tmp_path, monkeypatch):
     def fake_put(upload_url, pdf_path, timeout=300):
         calls["put"] += 1
 
-    class FakeZipResp:
-        status_code = 200
-        content = _fake_zip()
-        headers: ClassVar[dict] = {}
-
-        def raise_for_status(self):
-            pass
-
-        def iter_content(self, chunk_size=1):
-            yield self.content
-
-        def close(self):
-            pass
-
-    class FakeRequests:
-        RequestException = Exception
-
-        @staticmethod
-        def get(url, timeout=0, stream=False):
-            assert stream, "the result zip must be streamed, so that its size can be capped"
-            return FakeZipResp()
+    def fake_fetch(method, url, what, *, limit, **kw):
+        assert (method, url, limit) == ("GET", "https://cdn/z.zip", cloud.MAX_DOWNLOAD_BYTES)
+        return 200, _fake_zip()
 
     monkeypatch.setattr(cloud, "_api", fake_api)
     monkeypatch.setattr(cloud, "_put_file", fake_put)
-    monkeypatch.setattr(cloud, "_requests", lambda: FakeRequests)
+    monkeypatch.setattr(cloud, "_fetch", fake_fetch)
 
     # a block list from an earlier merge run of this slug would hand phase5 foreign page ranges
     stale = tmp_path / "out" / "book" / "blocks.json"
@@ -149,49 +130,30 @@ def test_convert_cloud_page_guard(tmp_path, monkeypatch):
     assert not (tmp_path / "out" / "big" / "big.md").exists()
 
 
-class _FakeResp:
-    def __init__(self, status=200, payload=None, text="", content=b""):
-        self.status_code = status
-        self._payload = payload
-        self.text = text
-        self.content = content
+def _answer(monkeypatch, status, body):
+    """Make every request give this answer. Returns the dict that records the last request."""
+    last = {}
 
-    def json(self):
-        return self._payload
+    def fetch(method, url, what, *, limit, **kw):
+        last.update(kw, method=method, url=url)
+        return status, body.encode()
 
-    def raise_for_status(self):
-        if self.status_code != 200:
-            raise _FakeRequests.RequestException(f"HTTP {self.status_code}")
-
-
-class _FakeRequests:
-    RequestException = type("RequestException", (Exception,), {})
-    last: ClassVar[dict] = {}
-
-    @classmethod
-    def request(cls, method, url, headers=None, json=None, timeout=0):
-        cls.last = {"method": method, "url": url, "headers": headers, "json": json}
-        return cls._resp
-
-    @classmethod
-    def put(cls, url, data=None, timeout=0):
-        cls.last = {"put_url": url, "has_data": data is not None, "headers_sent": None}
-        return cls._resp
+    monkeypatch.setattr(cloud, "_fetch", fetch)
+    return last
 
 
 def test_api_returns_data_and_raises(monkeypatch):
-    monkeypatch.setattr(cloud, "_requests", lambda: _FakeRequests)
-    _FakeRequests._resp = _FakeResp(200, {"code": 0, "data": {"batch_id": "B"}})
+    last = _answer(monkeypatch, 200, '{"code": 0, "data": {"batch_id": "B"}}')
     assert cloud._api("http://x/y", "tok", method="POST", body={"a": 1})["batch_id"] == "B"
     # Authorization header carries the token; body sent as json (not form-encoded)
-    assert _FakeRequests.last["headers"]["Authorization"] == "Bearer tok"
-    assert _FakeRequests.last["json"] == {"a": 1}
+    assert last["headers"]["Authorization"] == "Bearer tok"
+    assert last["json"] == {"a": 1}
     # non-200 -> CloudError
-    _FakeRequests._resp = _FakeResp(401, text="unauthorized")
-    with pytest.raises(cloud.CloudError, match="HTTP 401"):
+    _answer(monkeypatch, 401, "unauthorized")
+    with pytest.raises(cloud.CloudError, match="HTTP 401: unauthorized"):
         cloud._api("http://x/y", "tok")
     # API code != 0 -> CloudError
-    _FakeRequests._resp = _FakeResp(200, {"code": -60005, "msg": "too big"})
+    _answer(monkeypatch, 200, '{"code": -60005, "msg": "too big"}')
     with pytest.raises(cloud.CloudError, match="code -60005"):
         cloud._api("http://x/y", "tok")
 
@@ -199,11 +161,10 @@ def test_api_returns_data_and_raises(monkeypatch):
 def test_put_file_no_content_type_header(tmp_path, monkeypatch):
     pdf = tmp_path / "f.pdf"
     _make_pdf(pdf, 1)
-    monkeypatch.setattr(cloud, "_requests", lambda: _FakeRequests)
-    _FakeRequests._resp = _FakeResp(200)
+    last = _answer(monkeypatch, 200, "")
     cloud._put_file("https://upload/x", str(pdf))  # must not raise, must send bytes
-    assert _FakeRequests.last["has_data"] is True
-    _FakeRequests._resp = _FakeResp(403, text="SignatureDoesNotMatch")
+    assert last["data"] is not None and "headers" not in last
+    _answer(monkeypatch, 403, "SignatureDoesNotMatch")
     with pytest.raises(cloud.CloudError, match="HTTP 403"):
         cloud._put_file("https://upload/x", str(pdf))
 

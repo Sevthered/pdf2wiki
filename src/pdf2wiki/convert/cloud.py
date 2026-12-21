@@ -713,9 +713,8 @@ def convert_book_cloud_merge(
             say(f"chapter normalize from ToC: {toc_stats}")
 
         os.makedirs(work, exist_ok=True)
-        collect_images(
-            final, work
-        )  # copies base(pipeline) images; rewrites img_path -> images/<hash>.jpg
+        # copies base(pipeline) images; rewrites img_path -> images/<hash>.jpg
+        collect_images(final, work, say)
         md = "\n\n".join(render(Block.from_dict(b)) for b in final)
         md = scrub_watermarks(md, wm)  # never inside a code block (#151)
         with open(os.path.join(work, f"{slug}.md"), "w", encoding="utf-8") as f:

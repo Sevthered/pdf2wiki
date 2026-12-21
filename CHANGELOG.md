@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- **An image path from the converter can name only a file of its own pass.** The result of a cloud
+  conversion holds a path for each image. With `--cloud-model merge`, an absolute path or a `../`
+  path made `convert` copy another local file into the `images/` folder of the book. A hostile
+  conversion server could thus put a private file into a book that you share. Now `convert` skips
+  such an image, removes the path and prints a warning. The local conversion has the same check. An
+  image path that is not a file is removed too. Before, it stayed in the Markdown as a broken link.
+  **A new conversion does not delete old files.** If you used `--cloud-model merge` before, look for
+  files that are not images in `images/`, in `chapters/images/` and in the copy in your vault.
+
 ### Fixed
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at
   level 1 and the chapters are at level 2. `convert` used only the level-1 bookmarks, so each Part

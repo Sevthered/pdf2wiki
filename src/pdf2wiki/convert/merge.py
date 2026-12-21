@@ -1993,7 +1993,23 @@ def render(b: Block) -> str:
     return ""
 
 
-def collect_images(final: list[dict[str, Any]], outdir: str) -> None:
+def _in_folder(path: str, folder: str) -> bool:
+    """Is `path` inside `folder` after every symlink and `..` is resolved?"""
+    try:
+        return os.path.realpath(path).startswith(os.path.join(os.path.realpath(folder), ""))
+    except ValueError:  # a NUL character in the path
+        return False
+
+
+def collect_images(
+    final: list[dict[str, Any]], outdir: str, say: Callable[[str], None] = print
+) -> None:
+    """Copy the image of each block into `<outdir>/images` and point the block at the copy.
+
+    `img_path` comes from the converter's JSON, and in cloud mode a server writes that JSON. An
+    absolute path or a `../` could name any file of the user, so only a file inside the folder of
+    the pass is copied. Any other path is reported and removed from the block, because it must
+    not become a link."""
     imgdir = os.path.join(outdir, "images")
     os.makedirs(imgdir, exist_ok=True)
     for b in final:
@@ -2001,9 +2017,18 @@ def collect_images(final: list[dict[str, Any]], outdir: str) -> None:
         if not ip:
             continue
         src = os.path.join(b["_imgdir"], ip)
-        if os.path.exists(src):
+        if not _in_folder(src, b["_imgdir"]):
+            why = "its path is outside the folder of the pass"
+        elif not os.path.isfile(src):
+            why = "its path is not a file"
+        else:
             shutil.copy(src, os.path.join(imgdir, os.path.basename(ip)))
             b["img_path"] = "images/" + os.path.basename(ip)
+            continue
+        b["img_path"] = ""
+        # ASCII only: the path is untrusted text. A terminal must not run its control characters,
+        # and a stdout that cannot encode a character must not end the conversion.
+        say(f"warning: image skipped, {why}: {ip[:200]!a}")
 
 
 # ---------- entry point ----------
@@ -2171,7 +2196,7 @@ def convert_book(
         if toc_ch:
             final, toc_stats = normalize_chapters_from_toc(final, toc_ch)
             say(f"chapter normalize from ToC: {toc_stats}")
-        collect_images(final, work)
+        collect_images(final, work, say)
         md = "\n\n".join(render(Block.from_dict(b)) for b in final)
         md = scrub_watermarks(md, wm)  # embedded in captions/merged text; never in code (#151)
         with open(f"{work}/{slug}.md", "w", encoding="utf-8") as f:

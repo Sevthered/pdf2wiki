@@ -39,6 +39,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .. import bookmeta
+from ..config import USER_CONFIG
 from ..slug import check_slug
 from ..stop import Stopped
 from . import mineru_cli
@@ -594,7 +595,7 @@ def run_mineru(
         raise PassFailed(
             f"FAILED pass [{tag}] pages {a}-{b}: the pass must run, but the mineru CLI is not found "
             f"on PATH and [mineru].binary is not set. Install: {mineru_cli.fix(None)}, or set "
-            "[mineru].binary in pdf2wiki.toml"
+            f"[mineru].binary in {USER_CONFIG}"
         )
     require_supported_mineru(mineru_bin, env, clean_cwd)
     probe = _probe_key(mineru_bin)  # the version this pass runs with, read before it runs

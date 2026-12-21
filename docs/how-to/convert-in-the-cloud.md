@@ -57,7 +57,7 @@ yourself, as terms may have changed since this was written.*
 - A mineru.net API token from <https://mineru.net/apiManage/token>. Provide it, but **do not commit it**:
   - env: `export MINERU_API_TOKEN=...`, or
   - `[mineru_cloud].token_file = "~/.mineru_net_token"` (a file you exclude from version control), or
-  - `[mineru_cloud].token` in a local (gitignored) config.
+  - `[mineru_cloud].token` in your user config, `~/.config/pdf2wiki/config.toml`.
 
 ## Convert
 
@@ -96,6 +96,9 @@ Before the merge, the [coverage gate](troubleshoot.md#coverage-gate-hard-stop) r
 pass, as it does on the local path. A page with real text and no block stops the conversion.
 
 ## Config
+
+Put `token_file` in your user config, `~/.config/pdf2wiki/config.toml`. The project file
+`./pdf2wiki.toml` [cannot set it](../reference/configuration.md#keys-that-the-project-file-can-set).
 
 ```toml
 [mineru_cloud]

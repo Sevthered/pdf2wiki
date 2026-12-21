@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- **The project file `./pdf2wiki.toml` can set only some of the keys.** pdf2wiki reads this file from
+  the current directory, so another person can be its author. Before, it could set every key. Now it
+  cannot set a key that starts a program, or that chooses a server, a token, an SSH host or a folder:
+  `[mineru]` `binary`, `model_source` and `hybrid_server_url`, `[convert]` `out_root` and `workdir`, `[qa] root`,
+  `[mineru_cloud]` `token`, `token_file` and `base_url`, `[output] vault`, and all of `[remote]`.
+  **If your project file sets one of these keys, each command now stops with exit code 2.** Move the
+  key to `~/.config/pdf2wiki/config.toml`, or name the file with `--config pdf2wiki.toml`. `doctor`
+  reports the key and does not use it. See
+  [configuration](docs/reference/configuration.md#keys-that-the-project-file-can-set).
+
 ### Fixed
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at
   level 1 and the chapters are at level 2. `convert` used only the level-1 bookmarks, so each Part

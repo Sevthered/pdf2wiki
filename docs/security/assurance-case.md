@@ -118,8 +118,9 @@ pdf2wiki follows an **allowlist / fail-closed** stance at each point where exter
 | Book slug, `qa sample` run name, batch `slug` and `domain` | one path segment: `[A-Za-z0-9][A-Za-z0-9._-]*`, no `..`, else exit 2 before writing; a batch `slug` is also unique | `slug.py` `check_slug`; called by `convert_book`, `convert_book_cloud*`, `LocalExecutor.fetch`, `LocalExecutor.artifacts_dir`, `SSHExecutor.convert`, `SSHExecutor.fetch`, `sample_pages`, `load_books` |
 | Subprocess arguments (MinerU, ssh, scp) | passed as an `argv` list, never a shell string (`shell=True` is never used) | `executor.py` `SSHExecutor._run`, `merge.py` `run_mineru` |
 | Remote shell paths | `shlex.quote` on every interpolated path | `executor.py` `SSHExecutor.convert`, `SSHExecutor.fetch` |
-| Config file keys | only fields declared on the dataclass are applied; unknown keys are ignored, not `eval`-d | `config.py` `_apply_section` |
-| MinerU binary path | resolved on `PATH` or from an explicit config value, `FileNotFoundError` if absent | `config.py` `MineruConfig.resolve_binary` |
+| Config file keys | only fields declared on the dataclass are applied; unknown keys are ignored, not `eval`-d | `config.py` `load_config_report` |
+| Project config file (`./pdf2wiki.toml`) | allowlist: a key that is not in it (program, server, token, SSH host, folder) stops the command | `config.py` `PROJECT_KEYS` |
+| MinerU binary path | resolved on `PATH` or from the user config or a `--config` file, `FileNotFoundError` if absent | `config.py` `MineruConfig.resolve_binary` |
 | Page range | typed integers in the MinerU config section (0-based `-s`/`-e`) | `config.py` |
 | API token | required non-empty; sourced env-first, never echoed | `cloud.py` `_resolve_token` |
 

@@ -6,7 +6,7 @@
 
 Resolution order (first hit wins, per key):
   1. CLI flags
-  2. ./pdf2wiki.toml (project-local)
+  2. ./pdf2wiki.toml (project-local; only the keys in PROJECT_KEYS)
   3. ~/.config/pdf2wiki/config.toml (user)
   4. built-in defaults below
 
@@ -21,6 +21,9 @@ import shutil
 import tomllib
 from dataclasses import dataclass, field, fields
 from typing import Any
+
+USER_CONFIG = "~/.config/pdf2wiki/config.toml"
+PROJECT_CONFIG = "pdf2wiki.toml"  # relative: the file of the current directory
 
 
 @dataclass
@@ -41,7 +44,7 @@ class MineruConfig:
         if not found:
             raise FileNotFoundError(
                 "mineru CLI not found on PATH. Install MinerU (https://github.com/opendatalab/MinerU) "
-                "or set [mineru].binary in pdf2wiki.toml"
+                f"or set [mineru].binary in {USER_CONFIG}"
             )
         return found
 
@@ -84,8 +87,8 @@ class MineruCloudConfig:
     # Fully-managed mineru.net Cloud converter (`--mineru-cloud`). No GPU, no local MinerU — the PDF is
     # uploaded to the OpenDataLab cloud and parsed there. See decision/improvement notes on data egress.
     token: str = ""  # empty -> read env MINERU_API_TOKEN, then token_file. PREFER env
-    #                                     or token_file: an inline token in a project pdf2wiki.toml risks
-    #                                     being committed (pdf2wiki.toml is gitignored for this reason).
+    #                                     or token_file: a config file with an inline token can be
+    #                                     committed. A project pdf2wiki.toml cannot set it.
     token_file: str = ""  # optional path to a file holding the Bearer token (kept out of VCS)
     base_url: str = "https://mineru.net/api/v4"
     # pipeline (default) = text-layer, byte-clean code but FLAT indent. vlm = indent + tables/Mermaid but
@@ -118,6 +121,34 @@ class OutputConfig:
 # through, and every book of a batch then failed in phase 5 with the same ValueError.
 _CHOICES: dict[tuple[str, str], tuple[str, ...]] = {("output", "links"): LINK_STYLES}
 
+# The only keys that ./pdf2wiki.toml can set. That file comes with the current directory, so it can
+# come from someone else: a cloned repository, an extracted archive. A key that starts a program,
+# or that chooses a server, a token, an ssh host or a folder, must therefore not be here. The user
+# sets such a key in the user file, or names the file with --config. A key that is not in this
+# list is refused, so a new key is refused until someone adds it (a test asks for the decision).
+PROJECT_KEYS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("mineru", "effort"),
+        ("mineru_cloud", "model_version"),
+        ("mineru_cloud", "language"),
+        ("mineru_cloud", "extra_formats"),
+        ("mineru_cloud", "poll_timeout"),
+        ("mineru_cloud", "max_pages"),
+        ("mineru_cloud", "retries"),
+        ("mineru_cloud", "retry_base_delay"),
+        ("mineru_cloud", "poll_max_transient"),
+        ("convert", "timeout"),
+        ("convert", "gap"),
+        ("convert", "seg"),
+        ("convert", "maxrun"),
+        ("convert", "tiny_px2"),
+        ("qa", "dpi"),
+        ("qa", "seed"),
+        ("qa", "pages"),
+        ("output", "links"),
+    }
+)
+
 
 @dataclass
 class Config:
@@ -137,7 +168,7 @@ def config_candidates(explicit_path: str | None = None) -> list[str]:
     that reports on the search (`pdf2wiki doctor`) cannot drift from the search itself."""
     if explicit_path:
         return [explicit_path]
-    return [os.path.expanduser("~/.config/pdf2wiki/config.toml"), "pdf2wiki.toml"]
+    return [os.path.expanduser(USER_CONFIG), PROJECT_CONFIG]
 
 
 @dataclass
@@ -145,20 +176,22 @@ class ConfigProblem:
     path: str
     # "read" (OSError) | "parse" (bad TOML or encoding) | "type" (wrong section or value type)
     # | "value" (right type, a value the key does not take)
+    # | "untrusted" (a key that the project file must not set, see PROJECT_KEYS)
     # | "missing" (an explicit --config path that does not exist)
     # | "unknown" (a section or key that pdf2wiki does not have: a warning, never an error)
     kind: str
     message: str
-    section: str = ""  # kind "type", "value" and "unknown"
-    key: str = ""  # kind "type", "value" and "unknown"; empty for a whole section
+    section: str = ""  # kind "type", "value", "untrusted" and "unknown"
+    key: str = ""  # the same kinds; empty for a whole section
     expected: str = ""  # kind "type" and "value" only
 
 
 class ConfigError(ValueError):
     """A config file cannot be used. The message names the file and says what failed: a missing
     explicit file, a read or parse error, a value or section of the wrong type (then it names
-    the key, the expected type and the actual type), or a value the key does not take (then it
-    names the key, the values it takes and the actual value)."""
+    the key, the expected type and the actual type), a value the key does not take (then it
+    names the key, the values it takes and the actual value), or a key that the project file must
+    not set (then it names the key, never the value, and says where the key can go)."""
 
     def __init__(self, problem: ConfigProblem) -> None:
         what = {"read": "cannot read: ", "parse": "cannot parse: ", "missing": ""}.get(
@@ -218,9 +251,12 @@ def load_config_report(explicit_path: str | None = None, strict: bool = False) -
     value, which an earlier file may have set), so a wrong type stops early and clearly instead
     of crashing later (`subprocess.run(timeout="7200")`).
     strict=True is for every command except doctor: the first problem raises ConfigError. That is
-    an explicit --config file that does not exist, a file that cannot be read or parsed, and a
-    section or value of the wrong type. strict=False never raises. It skips what it cannot use
-    (the key keeps its default) and lists each as a problem. `pdf2wiki doctor` reports them."""
+    an explicit --config file that does not exist, a file that cannot be read or parsed, a
+    section or value of the wrong type, and a key that the project file must not set
+    (PROJECT_KEYS). The last one is an error and not a warning: a run that goes on without the
+    key would, for example, write to another folder. strict=False never raises. It skips what it
+    cannot use (the key keeps the value it had) and lists each as a problem. `pdf2wiki doctor`
+    reports them."""
     report = ConfigReport(Config(), explicit=bool(explicit_path))
     cfg = report.config
     defaults = Config()
@@ -231,6 +267,8 @@ def load_config_report(explicit_path: str | None = None, strict: bool = False) -
         report.problems.append(p)
 
     for path in config_candidates(explicit_path):
+        # a file that the user names with --config is the user's choice, also when it is this one
+        untrusted = not explicit_path and path == PROJECT_CONFIG
         if not os.path.exists(path):
             if strict and explicit_path:  # the default search paths stay optional
                 raise ConfigError(ConfigProblem(path, "missing", "--config file does not exist"))
@@ -279,6 +317,14 @@ def load_config_report(explicit_path: str | None = None, strict: bool = False) -
                     hint = _did_you_mean(key, sorted(valid))
                     msg = f"unknown key {key} in [{section}]{hint}; pdf2wiki ignores it"
                     report.warnings.append(ConfigProblem(path, "unknown", msg, section, key))
+                    continue
+                if untrusted and (section, key) not in PROJECT_KEYS:
+                    msg = (
+                        f"[{section}] {key} is not allowed in the project file, because that file "
+                        f"can come from someone else. Set it in {USER_CONFIG}, or name the file "
+                        f"with --config {path} if you trust it"
+                    )
+                    problem(ConfigProblem(path, "untrusted", msg, section, key))
                     continue
                 template = getattr(fresh, key)
                 if not _value_ok(template, value):

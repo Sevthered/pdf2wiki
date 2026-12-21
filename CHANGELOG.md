@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- **The build of a release is pinned.** The release workflow downloaded the newest version of the build
+  backend each time, and nothing recorded it. Now `uv.lock` is in the repository, and `scripts/build-dist`
+  builds with the versions and the hashes in it. CI builds in the same way and tests with the same lock
+  file. The release build restores no cache, and it uses one version of uv with a checksum.
+- **Only a signed release tag is published.** The release workflow could start on any branch. Now it stops
+  when the ref is not a `v*` tag with a valid signature, or when the tag does not agree with the version
+  in `pyproject.toml`.
+- **`requests` 2.33 or later.** Four published vulnerabilities apply to older versions
+  (CVE-2023-32681, CVE-2024-35195, CVE-2024-47081, CVE-2026-25645).
+- The Codecov token is in its own CI job, which runs no test and no dependency. No checkout in a workflow
+  keeps its GitHub token.
+
 ### Fixed
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at
   level 1 and the chapters are at level 2. `convert` used only the level-1 bookmarks, so each Part

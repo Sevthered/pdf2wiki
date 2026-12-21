@@ -39,7 +39,8 @@ anonymous). GitHub Security Advisories records reporter credit automatically.
   (argument handling, path/quoting, remote execution over SSH).
 - **Releases** are published via PyPI Trusted Publishing (OIDC, no stored token) and carry PEP 740
   provenance attestations — verify them on the PyPI file page. Release **version tags are
-  cryptographically signed**; verify one with `git tag -v vX.Y.Z`.
+  cryptographically signed**; verify one with `git tag -v vX.Y.Z`. The release workflow builds only from a
+  signed tag that agrees with the package version, with a build backend that `uv.lock` pins.
 - **Commits** are signed off under the [Developer Certificate of Origin](https://developercertificate.org/)
   (`Signed-off-by:` trailer) — see `CONTRIBUTING.md`.
 
@@ -52,8 +53,12 @@ The project uses very few secrets and manages them as follows (storage, access, 
   token-bearing `pdf2wiki.toml` is git-ignored), never written to disk by the tool, and redacted from
   all logging. Rotate it at <https://mineru.net/apiManage/token> and update your env var / token file.
 - **`CODECOV_TOKEN`** (CI coverage upload): stored only as a GitHub Actions **encrypted repository
-  secret**, exposed to a single trusted CI step; rotate by regenerating it in Codecov and updating the
-  GitHub secret.
+  secret**, exposed to a single trusted CI step. The job of that step runs no test and no dependency of
+  the project. Rotate by regenerating it in Codecov and updating the GitHub secret.
+- **`CODEBERG_DEPLOY_KEY`** (push of the read-only copy to Codeberg): an SSH deploy key with write access
+  to that one repository, stored as a GitHub Actions **encrypted repository secret**. Only `mirror.yml`
+  uses it, and that workflow runs no project code. Rotate it: make a new key pair, replace the deploy key
+  on Codeberg, and update the GitHub secret.
 - **`SCORECARD_TOKEN`** (lets OpenSSF Scorecard read branch-protection rules): a **fine-grained PAT**
   with only `Administration: read` on this repository, stored as a GitHub Actions **encrypted
   repository secret**. Fine-grained PATs expire after at most one year — rotate before expiry by

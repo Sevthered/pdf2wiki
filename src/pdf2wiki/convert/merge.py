@@ -339,7 +339,8 @@ def _version_number(line: str) -> str:
 
 
 def _server_origin(url: str) -> str:
-    """scheme://host:port of a server URL: no user, password, path or query in a .done file."""
+    """scheme://host:port of a server URL: no user, password, path or query in a .done file or in
+    a message. Empty when the URL cannot be read."""
     try:
         return _origin(url)
     except ValueError:  # a URL that cannot be parsed (an unclosed IPv6 bracket): record nothing
@@ -350,9 +351,13 @@ def _origin(url: str) -> str:
     u = urlparse(url)
     if not u.netloc:  # `localhost:30000` with no scheme: urlparse reads the host as the scheme
         u = urlparse("//" + url)
+    if "@" in url.replace(u.netloc, "", 1):  # an unescaped `/`, `?` or `#` in a password splits
+        raise ValueError("the user part of the URL is not escaped")  # it: no part is safe to show
     host = u.hostname or ""
     if ":" in host:  # IPv6: keep the brackets, or the port cannot be told from the address
         host = f"[{host}]"
+    elif "%" in host:  # `TOKEN%40host`: the `@` is escaped too, so the token is in the host
+        raise ValueError("the host of the URL is escaped")
     try:
         port = u.port
     except ValueError:  # a port that is not a number: record the host only, never fail the pass
@@ -623,7 +628,11 @@ def run_mineru(
         str(b),
         *extra,
     ]
-    say("  run: " + " ".join(cmd[3:]))
+    shown = list(cmd)
+    if "-u" in extra[:-1]:  # the server URL can hold a password or a key
+        at = len(cmd) - len(extra) + list(extra).index("-u") + 1
+        shown[at] = _server_origin(cmd[at]) or "<url>"
+    say("  run: " + " ".join(shown[3:]))
     log_path = f"{new}.log"  # beside the new pass: the cached pass keeps its own log until the swap
     with open(log_path, "w", encoding="utf-8") as log, _signals_raise() as gate:
         # start_new_session=True puts MinerU in its own process group so a timeout can SIGKILL the
@@ -2115,10 +2124,11 @@ def convert_book(
         # Mermaid / chart transcription) is preserved. Pipeline always stays local.
         # See docs/how-to/offload-hybrid-to-a-server.md.
         hy_url = (cfg.mineru.hybrid_server_url or "").strip()
+        hy_shown = _server_origin(hy_url) or "<url>"
         if hy_url:
             hy_backend = "hybrid-http-client"
             hy_extra = ["--effort", cfg.mineru.effort, "-u", hy_url]
-            say(f"hybrid pass offloaded to remote MinerU server: {hy_url}")
+            say(f"hybrid pass offloaded to remote MinerU server: {hy_shown}")
         else:
             hy_backend = "hybrid-engine"
             hy_extra = ["--effort", cfg.mineru.effort]
@@ -2146,7 +2156,7 @@ def convert_book(
                 # Fail fast, loud: never fall back to local hybrid (assumes the GPU we offloaded
                 # away) or pipeline-only (loses tables/diagrams/Mermaid). Cached passes resume.
                 raise PassFailed(
-                    f"{e}\nhybrid pass was offloaded to server '{hy_url}' (pages {ra}-{rb}); it must "
+                    f"{e}\nhybrid pass was offloaded to server '{hy_shown}' (pages {ra}-{rb}); it must "
                     f"be reachable and serving an OpenAI-compatible MinerU endpoint. Not falling back "
                     f"to local hybrid or pipeline-only. Fix the server and re-run — completed passes "
                     f"are cached and resume."

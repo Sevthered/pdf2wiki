@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- **A password in the URL of the hybrid server does not reach the log.** `convert` printed the full
+  `--hybrid-server-url` in three messages, and `doctor` printed it when the URL was not valid. Now a
+  message shows only the scheme, the host and the port. The error for an unknown command-line option
+  does not repeat a URL. MinerU still gets the full URL as an argument,
+  so other users of the same computer can see it while the pass runs. See
+  [offload the hybrid pass](docs/how-to/offload-hybrid-to-a-server.md#security-no-auth).
+
 ### Fixed
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at
   level 1 and the chapters are at level 2. `convert` used only the level-1 bookmarks, so each Part

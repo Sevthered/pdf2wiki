@@ -1375,3 +1375,63 @@ def test_the_config_link_styles_are_the_linker_styles():
     from pdf2wiki.phase5 import xref
 
     assert ("off", *xref.STYLES) == LINK_STYLES
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "user:HUNTER2@gpu",
+        "https://user:HUNTER2@gpu:port",
+        "https://user:p/HUNTER2@gpu",
+        "https://HUNTER2/x@gpu",
+        "https://HUNTER2%40gpu",
+        "https://u:HUNTER2@[x",
+    ],
+)
+def test_doctor_keeps_the_credentials_of_the_hybrid_server_out(monkeypatch, tmp_path, url):
+    def refuse(addr, timeout):
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(doctor.socket, "create_connection", refuse)
+    cfg = cfg_in(tmp_path)
+    cfg.mineru.hybrid_server_url = url
+    c = one([c for c in run_checks(cfg) if c.group == "hybrid server"], "tcp")
+    assert c.status == FAIL and c.fix
+    assert "hunter2" not in (c.detail + c.fix).lower()
+
+
+@pytest.mark.parametrize(
+    "url", ["https://gpu.example/@team/v1", "https://gpu.example/v1?user=a@b.c"]
+)
+def test_doctor_still_probes_a_url_with_an_at_sign_in_the_path(monkeypatch, url):
+    seen = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr(
+        doctor.socket, "create_connection", lambda addr, timeout: seen.append(addr) or Connection()
+    )
+    assert doctor.check_hybrid_server(url).status == OK and seen == [("gpu.example", 443)]
+
+
+@pytest.mark.parametrize("form", ["{o} {u}", "{o}={u}"])
+@pytest.mark.parametrize("password", ["HUNTER2", "HUNTER2=x"])
+def test_an_unknown_option_does_not_print_a_url(capsys, form, password):
+    # `doctor` and `batch` do not have this option, and argparse repeats what it does not know
+    args = form.format(o="--hybrid-server-url", u=f"https://user:{password}@gpu").split()
+    with pytest.raises(SystemExit) as e:
+        cli.main(["doctor", *args])
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and "HUNTER2" not in err
+    assert "unrecognized arguments: --hybrid-server-url" in err
+
+
+def test_an_unknown_argument_is_still_named(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["doctor", "--jsn", "extra"])
+    assert "unrecognized arguments: --jsn extra" in capsys.readouterr().err

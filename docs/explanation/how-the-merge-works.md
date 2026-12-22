@@ -48,8 +48,8 @@ left margin of the page, in glyph widths.
 
 A block changes only when each line matches one contiguous run of text-layer lines. The run is on
 the page of the block or on the next page. All such runs must have the same relative nesting, and
-the nesting must not be flat. A block with tabs never changes. A block that parsed before must parse
-after. See the `text-layer indent` results in
+the nesting must not be flat. A block with tabs never changes. A block that looks like Python (it has a
+`def`, an `import` or similar) and parsed before must parse after. See the `text-layer indent` results in
 [output layout](../reference/output-layout.md#stats-glossary).
 
 A listing that a page break cuts in two blocks gets the nesting of each part relative to its own

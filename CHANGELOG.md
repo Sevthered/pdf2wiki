@@ -16,7 +16,8 @@ All notable changes to this project are documented here. The format is based on
   spaces plus the x position of the line from the left margin of the page, in glyph widths.
   A code block changes only when each line matches one contiguous run of text-layer lines on its
   page or the next page. All such runs must have the same relative nesting, the nesting must not
-  be flat, and there must be no tabs. A block that parsed before must parse after. Body-font lines
+  be flat, and there must be no tabs. A block that looks like Python and parsed before must parse
+  after. Body-font lines
   at the start of a block that have no text-layer twin, such as a wrapped caption tail, do not stop
   the match. Annotation-legend lines such as `#A Working memory tier` at the end of a block do not
   stop it either. In code that only the VLM read, each line must match, because a line with no twin

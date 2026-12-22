@@ -83,8 +83,9 @@ the fence within two non-blank lines. Prose such as "Listing 4.1 shows the class
 ## Code-verify markers
 
 The converter never silently trusts VLM-transcribed code. When a code block's hybrid and pipeline
-versions diverge, the PDF text layer decides. If it confirms the hybrid version, the block uses that
-version and needs no mark. If not, the block keeps the pipeline tokens. It also carries an HTML
+versions diverge, the PDF text layer decides. If it confirms the hybrid version, the block has the
+characters of the PDF. Then a mark appears only for an indentation that the PDF did not confirm:
+`code confirmed by the PDF text layer; indentation from the hybrid VLM only`. If not, the block keeps the pipeline tokens. It also carries an HTML
 comment, so that a downstream reader or a human can reconcile the two:
 
 ```
@@ -113,7 +114,7 @@ These comments are invisible in rendered Markdown. See
 |------|---------|
 | `code_verified` | Code blocks where hybrid and pipeline tokens matched (hybrid indentation kept). |
 | `code_flagged` | Code blocks where they diverged and the PDF text layer did not confirm hybrid — pipeline tokens win, block marked. |
-| `code_hybrid_vouched` | Code blocks where they diverged, and the PDF text layer is equal to hybrid — hybrid wins, no divergence mark. |
+| `code_hybrid_vouched` | Code blocks where they diverged, and the PDF text layer confirmed hybrid — the characters of the PDF are used, no divergence mark. |
 | `code_pipeline_only` | Code blocks with no hybrid match — pipeline body used as-is. |
 | `code_indent_flagged` | Verified or hybrid-vouched blocks whose hybrid indentation looked suspect (marked). |
 | `code_textlayer` | Code blocks from the layout relabel, with tokens and indentation from the PDF text layer. |

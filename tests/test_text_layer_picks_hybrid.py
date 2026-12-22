@@ -123,21 +123,39 @@ def test_a_pipeline_line_outside_its_box_is_not_deleted():
     [
         (r"re.compile(r'\[a\]\|\-')", "re.compile(r'[a]|-')"),  # real backslashes are code
         (r"echo \$HOME", "echo $HOME"),
-        ("s = 'a b  c'", "s = 'ab c'"),
-        ("s = 'a, b'", "s = 'a,b'"),  # spaces in a string
         ("return x", "returnx"),
+        ("s = 'a b  c'", "s = 'ab c'"),
     ],
 )
-def test_the_hybrid_must_have_the_same_backslashes_and_the_same_spaces(pdf, vlm):
+def test_a_lost_backslash_or_word_space_is_an_error_of_the_vlm(pdf, vlm):
     b, st = run(f"{pdf}\n{LOST[1]}", f"{vlm}\n{LOST[0]}", [pdf, LOST[0]])
     assert st["code_hybrid_vouched"] == 0 and "code-verify" in m.render(b)
-    ok, st = run(f"{pdf}\n{LOST[1]}", f"{pdf}\n{LOST[0]}", [pdf, LOST[0]])  # the control
-    assert st["code_hybrid_vouched"] == 1 and pdf in ok.code_body
 
 
-def test_markdown_escapes_and_free_spaces_of_the_hybrid_are_not_differences():
-    b, st = run("a_b = 1 2", "a\\_b  =  1 / 2", ["a_b = 1 / 2"])
+@pytest.mark.parametrize(
+    ("pdf", "vlm"),
+    [
+        ("rm -rf /tmp/x", "rm -rf / tmp/x"),
+        ("key: value", "key:value"),
+        ("s = 'a b  c'", "s = 'a b c'"),
+        (r's = "a\"b,c"', r's = "a\"b, c"'),
+        ("a_b = 1", r"a\_b = 1"),  # a markdown escape
+        ("a = 1", "a\u00a0=\u200b 1"),
+        (r"re.compile(r'\[a\]')", r"re.compile(r'\[a\]')"),
+    ],
+)
+def test_the_code_has_the_characters_of_the_pdf_not_of_the_vlm(pdf, vlm):
+    b, st = run(f"{pdf}\n{LOST[1]}", f"```sh\n{vlm}\n\n  {LOST[0]}\n```", [pdf, LOST[0]])
     assert st["code_hybrid_vouched"] == 1
+    assert b.code_body == f"```sh\n{pdf}\n\n  {LOST[0]}\n```"  # fence, blank line, indentation
+
+
+def test_an_indentation_that_only_the_vlm_gives_has_a_comment():
+    pdf = ["a:", "b: 1 / 2"]
+    b, _ = run("a:\nb: 1 2", "a:\n  b: 1 / 2", pdf)
+    assert "indentation from the hybrid VLM only" in m.render(b)
+    b.text_layer_indent = True  # textlayer_indent confirmed it
+    assert "code-verify" not in m.render(b)
 
 
 def test_a_fence_that_the_book_prints_is_a_code_line():
@@ -149,9 +167,10 @@ def test_a_fence_that_the_book_prints_is_a_code_line():
     assert st["code_hybrid_vouched"] == 1
 
 
-def test_callout_markers_do_not_reach_the_code():
-    b, st = run(LOST[1] + " ①", LOST[0] + " ①", [LOST[0] + " ①"])
-    assert st["code_hybrid_vouched"] == 1 and b.code_body == LOST[0]
+def test_callout_markers_go_and_a_real_last_letter_stays():
+    pdf = [LOST[0] + " ①", "return b"]
+    b, st = run(f"{LOST[1]} ①\nreturn b", "\n".join(pdf), pdf)
+    assert st["code_hybrid_vouched"] == 1 and b.code_body == f"{LOST[0]}\nreturn b"
 
 
 def test_sup_tags_of_the_pipeline_are_not_text():

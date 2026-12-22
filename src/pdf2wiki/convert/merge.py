@@ -1056,20 +1056,25 @@ def text_layer_lines(doc: Any, say: Callable[[str], None]) -> LinesAt:
     return lines_at
 
 
-def code_from_rows(rows: list[Row], tol: float = 4) -> str:
-    """A code body from text-layer rows: top to bottom, fragments on one baseline (center y within
-    `tol`) joined left to right. Listing numbers and callout markers go, as on the pipeline path."""
+def join_rows(rows: list[Row], tol: float = 4) -> str:
+    """Text-layer rows as text: top to bottom, fragments on one baseline (center y within `tol`)
+    joined left to right."""
     lines: list[tuple[float, list[Row]]] = []
     for r in sorted(rows, key=lambda r: (r[1], r[0])):
         if lines and abs(lines[-1][0] - r[1]) <= tol:
             lines[-1][1].append(r)
         else:
             lines.append((r[1], [r]))
-    body = "\n".join(
+    return "\n".join(
         " ".join(x[2] if i == 0 else x[2].strip() for i, x in enumerate(sorted(frags)))
         for _, frags in lines
     )
-    return strip_callouts(strip_listing_numbers(body))
+
+
+def code_from_rows(rows: list[Row]) -> str:
+    """A code body from text-layer rows. Listing numbers and callout markers go, as on the pipeline
+    path."""
+    return strip_callouts(strip_listing_numbers(join_rows(rows)))
 
 
 def _fence_lang(body: str | None) -> str:
@@ -1897,25 +1902,12 @@ def textlayer_indent(
 
 
 SUB_SUP = re.compile(r"</?su[bp]>")  # the pipeline pass writes a raised `_` or `*` as <sup>_</sup>
-STRING_LITERAL = re.compile(r"\"[^\"]*\"|'[^']*'")
 
 
-def _exact_key(line: str) -> str:
-    """A code line with the spaces that carry no meaning removed: a space stays (as one) between two
-    word characters. Backslashes stay: in the text layer they are code, not markdown."""
-    t = line.translate(INVISIBLE).translate(SPACES).strip()
-    return re.sub(r"(?<!\w)\s+|\s+(?!\w)", "", re.sub(r"\s+", " ", t))
-
-
-def _same_line(row: str, line: str) -> bool:
-    """Is `line`, as it is or without markdown escapes, the text-layer line `row`? The spaces inside
-    a string literal must be the same too."""
-    row = row.translate(INVISIBLE).translate(SPACES)
-    return any(
-        _exact_key(row) == _exact_key(x)
-        and STRING_LITERAL.findall(row) == STRING_LITERAL.findall(x.translate(SPACES))
-        for x in (line, MD_ESCAPE.sub(r"\1", line))
-    )
+def _word_key(line: str) -> str:
+    """A code line without spaces, but one space stays between two word characters. Backslashes stay:
+    in the text layer they are code, not markdown."""
+    return re.sub(r"(?<!\w) | (?!\w)", "", " ".join(line.translate(INVISIBLE).split()))
 
 
 def _is_subsequence(short: str, long: str) -> bool:
@@ -1923,33 +1915,49 @@ def _is_subsequence(short: str, long: str) -> bool:
     return all(c in it for c in short)
 
 
-def _without_outer_fence(body: str) -> list[str]:
-    """The non-empty lines of a body, without the one fence that MinerU puts around it. A fence line
-    inside is a line of the listing (a book about Markdown)."""
-    lines = [ln for ln in body.split("\n") if ln.strip()]
-    if len(lines) > 1 and FENCE_LINE.fullmatch(lines[0]) and FENCE_LINE.fullmatch(lines[-1]):
-        lines = lines[1:-1]
-    return lines
+def _code_line_numbers(lines: list[str]) -> list[int]:
+    """The indexes of the non-empty lines of a body, without the one fence that MinerU puts around it.
+    A fence line inside is a line of the listing (a book about Markdown)."""
+    idx = [i for i, ln in enumerate(lines) if ln.strip()]
+    if len(idx) > 1 and all(FENCE_LINE.fullmatch(lines[i]) for i in (idx[0], idx[-1])):
+        idx = idx[1:-1]
+    return idx
 
 
-def text_layer_picks_hybrid(pipe_body: str, hybrid_body: str, rows: list[Row]) -> bool:
-    """The passes disagree: is the hybrid body the text of the PDF, and nothing of the pipeline body
-    is lost with it (#192)? `rows` = the text-layer lines inside the box of the PIPELINE block.
+def settle_by_text_layer(pipe_body: str, hybrid_body: str, rows: list[Row]) -> str | None:
+    """The passes disagree, and one of them is wrong (#192). `rows` = the text-layer lines inside the
+    box of the PIPELINE block. When they confirm the hybrid body, return the code: the characters of
+    the PDF, with the indentation, blank lines and fence of the hybrid. Else None.
 
-    - The hybrid body must be equal to all rows, line by line. Thus it cannot lose a line of this
-      block, or bring a line of another one, when the two passes split a listing differently.
-    - The pipeline body must be those rows with characters missing, because that is its known error
-      (a closing quote, a `/`, a `...` prompt), and <sup> tags. When it holds anything else, its box does not cover
-      it (a listing that runs over a page break), and a swap would delete code."""
-    want = [ln for ln in code_from_rows(rows).split("\n") if ln.strip()]
-    got = _without_outer_fence(hybrid_body)
-    if not want or len(want) != len(got):
-        return False
-    if not all(_same_line(w, g) for w, g in zip(want, got, strict=True)):
-        return False
-    pipe = SUB_SUP.sub("", "\n".join(_without_outer_fence(pipe_body)))
-    pipe = strip_callouts(strip_listing_numbers(pipe))
-    return _is_subsequence(_norm_line(pipe), _norm_line("\n".join(want)))
+    - Each hybrid line must be a row, in order, and no row is left. Thus the code cannot lose a line
+      of this block, or get a line of another one, when the passes split a listing differently.
+    - The pipeline body must be the rows with characters missing, because that is its known error (a
+      closing quote, a `/`, a `...` prompt), and <sup> tags. When it holds anything else, its box
+      does not cover it (a listing that runs over a page break), and the swap would delete code."""
+    # callouts go line by line: a circled digit on one line says nothing about `return b` on another
+    want = [
+        t
+        for ln in strip_listing_numbers(join_rows(rows)).split("\n")
+        if (t := strip_callouts(ln.translate(INVISIBLE).translate(SPACES)).strip())
+    ]
+    out = hybrid_body.split("\n")
+    idx = _code_line_numbers(out)
+    if not want or len(want) != len(idx):
+        return None
+    for i, row in zip(idx, want, strict=True):
+        line = strip_callouts(out[i].translate(SPACES))
+        if _word_key(row) not in (_word_key(line), _word_key(MD_ESCAPE.sub(r"\1", line))):
+            return None
+        out[i] = line[: len(line) - len(line.lstrip())] + row
+    pipe = pipe_body.split("\n")
+    kept = strip_listing_numbers(
+        "\n".join(SUB_SUP.sub("", pipe[i]) for i in _code_line_numbers(pipe))
+    )
+    lost_only = _is_subsequence(
+        "".join(_norm_line(strip_callouts(ln)) for ln in kept.split("\n")),
+        "".join(_norm_line(ln) for ln in want),
+    )
+    return "\n".join(out) if lost_only else None
 
 
 def merge(
@@ -2069,14 +2077,16 @@ def merge(
                     lines_at
                     and not tl_code
                     and b.bbox
-                    and text_layer_picks_hybrid(
-                        pi_body, hy_clean := strip_callouts(hy_body), lines_at(b.abs_page, b.bbox)
+                    and (
+                        settled := settle_by_text_layer(
+                            pi_body, hy_body, lines_at(b.abs_page, b.bbox)
+                        )
                     )
                 ):
-                    b.code_body = hy_clean  # the PDF says that the pipeline pass is the wrong one
+                    b.code_body = settled  # the PDF says that the pipeline pass is the wrong one
                     b.code_path = "hybrid_vouched"
                     b.tokens_vouched = True
-                    if indent_suspect(hy_clean):
+                    if indent_suspect(settled):
                         b.indent_flag = True
                         st["code_indent_flagged"] += 1
                     st["code_hybrid_vouched"] += 1
@@ -2356,6 +2366,8 @@ def render(b: Block) -> str:
             # tokens matched, but the hybrid indentation looks broken (ast-parse failed); the text
             # layer settles it when it can
             flag = "<!-- code-verify: hybrid indentation may be broken (failed a Python indent sanity check); verify manually. -->\n"
+        elif b.code_path == "hybrid_vouched" and not ti and re.search(r"^[ \t]+\S", body, re.M):
+            flag = "<!-- code-verify: code confirmed by the PDF text layer; indentation from the hybrid VLM only. -->\n"
         from ..phase5.fences import blocks as fence_blocks  # lazy: keep phase 5 off this path
         from ..phase5.fences import fence_for
 

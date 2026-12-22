@@ -1,172 +1,253 @@
 # Security assurance case
 
-This document is pdf2wiki's **assurance case**: a structured argument, backed by evidence in the
-code, that the project handles untrusted input and its external boundaries safely. It states the
-threat model, the trust boundaries, the input-validation approach, and a requirement→evidence table
-mapping each security claim to the source that implements it.
+This document is the **assurance case** of pdf2wiki. It gives the reasons, with evidence in the code, why
+the project handles untrusted input safely. It states the threat model, the trust boundaries and the
+input validation. A table connects each requirement to its evidence.
 
-It exists to satisfy the OpenSSF Best Practices *Silver* criteria `assurance_case`,
-`input_validation`, `implement_secure_design`, and `documentation_security`, and to give a reviewer a
-single place to check *how* the security-relevant code behaves. The vulnerability-reporting process
-lives in [`SECURITY.md`](../../SECURITY.md); this document is the design-level companion to it.
+It answers four *Silver* criteria of the OpenSSF Best Practices: `assurance_case`, `input_validation`,
+`implement_secure_design` and `documentation_security`. A reviewer can use it as the one place to check
+*how* the security-relevant code behaves. To report a vulnerability, see
+[`SECURITY.md`](../../SECURITY.md).
 
-The document cites code by module and function name, not by line number, because line numbers
-change with each edit.
+The document names modules and functions, not line numbers, because line numbers change with each edit.
+A test (`tests/test_security_docs.py`) checks that each name is in the code.
 
 ## Scope and assets
 
-pdf2wiki is a **command-line tool** run by its own operator on their own machine. It is not a network
-service, has no users other than the operator, stores no credentials of third parties, and exposes no
-listening port. The assets worth protecting are therefore modest and local:
+pdf2wiki is a **command-line tool** that its operator runs on their own computer. It is not a network
+service and opens no port. These assets need protection:
 
-- **The operator's filesystem** — pdf2wiki writes Markdown, images, and logs; a path-handling bug
-  could let a crafted input write outside the intended output directory.
-- **The operator's mineru.net API token** — used only in the opt-in cloud mode; must never leak to a
-  log, a disk file, or an unencrypted connection.
-- **The confidentiality of the source PDF** — in cloud mode the PDF is uploaded off-site; the operator
-  must never be surprised into sending material off their machine.
-- **The integrity of the conversion** — a silently dropped page or corrupted code block is a
-  correctness failure the pipeline treats as security-adjacent (fail loud, never emit a silent gap).
+- **The operator's computer.** A crafted input must not run a program, or write or copy a file that the
+  operator did not ask for.
+- **The operator's mineru.net API token.** Only the cloud mode uses it. It must not reach a log, a file or
+  a connection without encryption.
+- **The confidentiality of the source PDF.** The operator must not send a book to another computer by
+  surprise.
+- **The integrity of the conversion.** A page that is lost with no message is a failure. pdf2wiki stops
+  loudly where it can see the loss (B1).
+- **The integrity of the release.** A user must get the package that the maintainer tagged.
 
 ## Trust boundaries
 
-Four boundaries separate trusted pdf2wiki code from data or systems it does not control. Everything
-crossing inward is treated as untrusted.
+Data that crosses one of these boundaries is untrusted.
 
 | # | Boundary | What crosses it | Why it is untrusted |
 |---|----------|-----------------|---------------------|
-| B1 | **Source PDF → parser** | Arbitrary PDF bytes chosen by the operator, possibly downloaded from the web | A malformed or hostile PDF can carry oversized structures, malformed text layers, or filenames engineered to influence downstream paths |
-| B2 | **MinerU subprocess** | The MinerU CLI and its vLLM/torch workers, invoked as a child process | Third-party code with a large native dependency surface; its output (`content_list`, image files) is parsed by pdf2wiki |
-| B3 | **mineru.net cloud API** | HTTP requests/responses, a presigned upload URL, and a result ZIP, over the network | A remote service outside the operator's control; the ZIP contents and any server-supplied URLs are attacker-influenceable |
-| B4 | **Remote GPU host (SSH)** | Commands sent to, and files pulled from, a remote converter host | The remote shell interprets everything sent to it; unquoted paths or a hijacked channel could execute unintended commands |
+| B1 | **Source PDF** | The bytes of a PDF, often from the web | A hostile PDF can hold damaged structures, hidden text and instructions for an AI assistant |
+| B2 | **MinerU subprocess** | The MinerU program and its output files | Third-party code with many native dependencies. pdf2wiki reads its `content_list.json` and its images |
+| B3 | **mineru.net cloud API** | API answers, presigned URLs and a result ZIP | The operator does not control the service. A hostile or changed answer can hold any value |
+| B4 | **Remote GPU host (SSH)** | Commands to the host, and files from it | The remote shell interprets each command. The host chooses the content of the files |
+| B5 | **Config files** | `./pdf2wiki.toml` of the current directory, the user file, a `--config` file, a batch books file | The project file comes with the directory. In a cloned repository, another person wrote it |
+| B6 | **AI agents of the llm-wiki plugin** | The text of the vault, which comes from books | The text can hold an instruction, and an agent can follow it |
+| B7 | **CI and release** | Pull requests, GitHub Actions, and packages for tests and the build | Each one can run code in a job that builds or publishes |
 
 ## Threat model and mitigations
 
-### B1 — Untrusted PDF input
+### B1 — Source PDF
 
-*Threats:* path traversal via crafted embedded filenames; resource exhaustion from a pathological PDF;
-malformed structures crashing the parser.
-
-*Mitigations:* pdf2wiki writes conversion output only under a caller-supplied output root and derives
-image filenames deterministically rather than trusting embedded names. Parsing failures surface as a
-loud, named error (the [zero-fail scrape](../explanation/design-principles.md#zero-fail-scrape)
-coverage gate hard-stops rather than emit a book with a silently dropped page). MinerU's stderr is
-captured, never suppressed, so a failing pass names its page range and log path.
-
-### B2 — MinerU subprocess
-
-*Threats:* shell injection through a filename or option; an orphaned GPU worker after a timeout;
-a swallowed traceback hiding a failure.
-
-*Mitigations:* every subprocess is invoked in **list form with no `shell=True`**, so arguments are
-passed as an `argv` vector and are never re-parsed by a shell (`executor.py` `SSHExecutor._run`;
-`merge.py` `run_mineru`). The local MinerU pass runs with `start_new_session=True` so a timeout can
-`SIGKILL` the **whole process group** rather than orphan a VRAM-pinning worker (`merge.py`). Timeouts
-bound every pass; a `TimeoutExpired` becomes a typed failure, not a hang.
-
-### B3 — mineru.net cloud egress
-
-*Threats:* the API token or PDF travelling over an unencrypted connection; a token leaking into logs;
-a **zip-slip** result archive overwriting arbitrary files; a result too large for the memory or the
-disk; a surprise upload of confidential material;
-following an attacker-supplied non-HTTPS URL (SSRF-adjacent).
+*Threats:* a path outside the output folder, a lost page, a PDF that uses all resources, a structure that
+stops the parser, and hidden text.
 
 *Mitigations:*
 
-- **HTTPS is enforced** on every outbound URL before any token or PDF is sent — the API base, the
-  presigned upload URL, and the result-download URL each pass through `_require_https`
-  (`cloud.py`), which refuses any scheme other than `https`. Call sites: `_put_file` (upload), `_api`
-  (API base) and `_run_cloud_pass` (download).
-- **No redirect is followed.** Every request goes through one function, `_fetch` (`cloud.py`). It stops at
-  a 3xx answer. Thus a server cannot move a transfer to `http://` or to an internal address.
-- **The token is never logged or written to disk.** It is resolved from config → `MINERU_API_TOKEN`
-  env → an operator-managed token file, env preferred (`cloud.py` `_resolve_token`), sent only in
-  an `Authorization: Bearer` header over TLS, and any URL is passed through `_redact_url`
-  (`cloud.py`) — which strips the query string — before it is logged. The text of a network exception
-  holds the full URL, so the message gives only its type and the system error (`_why`).
-- **A malformed answer is a named error.** An API answer, a result ZIP or a block list that does not have
-  the expected shape stops the run with a message. Text from the server is cut to 200 printable
-  characters, without the token and without the query of a URL, before it is shown (`_plain`).
-- **Zip-slip is blocked.** The result ZIP is extracted by `_safe_extract` (`cloud.py`), which
-  resolves each member's real path and rejects any member that does not stay within the destination
-  directory *before* calling `extractall`.
-- **An image path cannot name another local file.** The result's `content_list.json` names each image.
-  `collect_images` (`merge.py`) resolves the real path and copies only a file inside the folder of
-  that pass. It logs and removes any other path. The local MinerU output (B2) goes through the same
-  check.
-- **The result has size limits.** The download is streamed and refused past `MAX_DOWNLOAD_BYTES`
-  (2 GiB). A JSON answer is refused past `MAX_ANSWER_BYTES` (16 MiB), and only the first 64 KiB of an
-  error body are read. A declared `Content-Length` above the limit is refused before the body is read
-  (`cloud.py` `_read_capped`). `_safe_extract` refuses an archive with more than `MAX_MEMBERS`
-  (100,000) members or more than `MAX_UNZIPPED_BYTES` (8 GiB) of declared uncompressed data. It
-  checks both before it writes a file. The declared size is a safe bound, because `zipfile` never
-  reads more than it for a member.
-- **Egress is opt-in and loud.** Cloud mode requires the explicit `--mineru-cloud` (or
-  `--cloud-model merge`) flag and logs the upload prominently; the token file is git-ignored. See the
-  [cloud how-to](../how-to/convert-in-the-cloud.md) and the data-egress note in `SECURITY.md`.
+- The output goes only below the output folder. The operator's slug names the folder (`slug.py`
+  `check_slug`). The name of a chapter file comes from its heading, and only word characters and `-` stay
+  in it (`phase5/chapter_split.py` `slugify`).
+- A page with more than 50 characters of text that gives no block stops the conversion, and no book is
+  written (`convert/merge.py` `coverage_gaps`). This applies to the local conversion and to each cloud mode.
+- A timeout limits each MinerU pass (`convert/merge.py` `run_mineru`).
+
+Three threats stay:
+
+- The check sees only a page that is lost in full. It does not see a lost paragraph. If the result of a
+  single cloud pass has no block list, pdf2wiki prints a warning and cannot check it. The Markdown of a
+  single pass comes from the server, and pdf2wiki does not compare it with the block list.
+- pdf2wiki also reads the PDF in its own process with PyMuPDF. That has no limit of time or memory, and a
+  damaged PDF can end a local conversion with a traceback.
+- pdf2wiki does not find or remove hidden text. A chapter can hold text that a reader of the PDF does not
+  see. See B6.
+
+### B2 — MinerU subprocess
+
+*Threats:* shell injection through a file name, a GPU worker that keeps running, a hidden error, and an
+image path that names another local file.
+
+*Mitigations:*
+
+- Each subprocess gets a list of arguments, and `shell=True` is never used (`convert/merge.py`
+  `run_mineru`, `executor.py` `SSHExecutor`).
+- MinerU runs in its own process group. A timeout or a stop ends the full group (`convert/merge.py`
+  `_kill_group`).
+- MinerU runs in a clean working folder, so a file such as `profile.py` in the project cannot replace a
+  module of Python (`convert/merge.py` `_clean_cwd`).
+- The error output of MinerU goes to a log file, and a failure names that file.
+- An image is copied only if its real path is a file inside the folder of its pass. Any other path is
+  reported and removed (`convert/merge.py` `collect_images`). `--cloud-model merge` uses the same check.
+- The program comes from `PATH`, the user config or a `--config` file, never from the project file
+  (`config.py` `resolve_binary`).
+
+### B3 — mineru.net cloud API
+
+*Threats:* a transfer without encryption, a token or a signature in a log, and an upload that the operator
+did not expect. A hostile answer can also be a redirect to an internal address or a ZIP that writes outside
+its folder. It can be damaged, or fill the memory or the disk.
+
+*Mitigations:*
+
+- **Only `https`.** The API address, the upload URL and the download URL must use it (`convert/cloud.py`
+  `_require_https`).
+- **No redirect.** All requests go through one function, and it stops at a 3xx answer (`convert/cloud.py`
+  `_fetch`). Thus the checked URL is the only one that gets the data.
+- **No saved password.** A request never carries a password of `~/.netrc`, because the server chooses the
+  host (`convert/cloud.py` `_fetch`).
+- **No secret in a message.** The token goes only into the `Authorization` header. A message shows a URL
+  without its query and its password (`convert/cloud.py` `_redact_url`). It gives the system error and not
+  the text of a network exception, which holds the full URL (`convert/cloud.py` `_why`). Text from the
+  server is short and printable, without the token (`convert/cloud.py` `_plain`).
+- **No write outside the folder.** Each ZIP member must stay in the result folder (`convert/cloud.py`
+  `_safe_extract`).
+- **Size limits.** The download has 2 GiB at most (`convert/cloud.py` `MAX_DOWNLOAD_BYTES`), and an API
+  answer 16 MiB (`convert/cloud.py` `MAX_ANSWER_BYTES`). A ZIP has 100,000 members at most
+  (`convert/cloud.py` `MAX_MEMBERS`) and 8 GiB of data (`convert/cloud.py` `MAX_UNZIPPED_BYTES`). The check
+  is before the first write.
+- **A damaged answer is an error with a message**, not a traceback (`convert/cloud.py` `CloudError`).
+- **Images of the single pass** come only from the `images` folders of the extracted result. pdf2wiki does
+  not read their paths from the answer.
+- **The upload needs a flag.** Only `--mineru-cloud` starts it, and the log says that the data leaves the
+  computer.
+
+Three threats stay. pdf2wiki does not check the host of the upload and the download URL. Thus a hostile
+answer can name an address in the network of the operator. The single pass also writes the Markdown of
+the server as it is, with each link in it. A server that sends its answer very slowly can keep the
+command waiting: the time limit applies to each read, not to the full transfer.
 
 ### B4 — Remote GPU host over SSH
 
-*Threats:* command injection through an unquoted path in a remote command line; an interactive
-auth/host-key prompt hanging a batch; a silently truncated file pull.
+*Threats:* command injection through a path, and a host name that `ssh` reads as an option. A prompt can
+stop a batch, and a file can arrive incomplete.
 
-*Mitigations:* every path interpolated into a remote command is `shlex.quote`-d
-(`executor.py` `SSHExecutor.convert` and `SSHExecutor.fetch`). SSH runs with `BatchMode=yes` (no interactive
-prompt) and bounded connect/keepalive timeouts (`executor.py` `SSHExecutor._ssh_opts`), so a dead or
-prompting host fails fast instead of hanging mid-batch. Every `scp` is timeout-checked, so a partial
-pull fails loudly rather than producing a truncated file. See
+*Mitigations:*
+
+- Each path in a remote command is quoted with `shlex.quote` (`executor.py` `convert`, `fetch`).
+- A host name that starts with `-` or holds a space is refused (`executor.py` `validate_host`).
+- SSH runs with `BatchMode=yes` and with time limits (`executor.py` `_ssh_opts`).
+- The names of the Markdown file and of the two JSON files come from the slug or are fixed. A failed `scp`
+  of the Markdown or of an image fails the book. A book with no `images/` folder is not an error.
+- Text from the host cannot control the terminal. Each command escapes the control characters in all that it
+  prints (`cli.py` `_StdoutSurvivesItsReader`, `_PlainStderr`). This also applies to text of a book. It does
+  not apply to the traceback of an unexpected error.
+
+The host controls the content of the Markdown, and the names, the number and the content of the files in
+`images/`. `batch` copies these files to the vault. Use only a host that you trust. See
 [set up a remote GPU](../how-to/set-up-remote-gpu.md).
+
+### B5 — Config files
+
+*Threats:* a project file that starts a program, sends the token or a book to a server, or opens an SSH
+connection. It can also choose where files go, hang a command, or control the terminal.
+
+*Mitigations:*
+
+- **The project file has a list of permitted keys** (`config.py` `PROJECT_KEYS`). A key that chooses a
+  program, a server, a token, an SSH host or a folder is not in it, and stops the command. A new key is
+  refused until someone adds it to the list.
+- **Each number has a range** (`config.py` `_RANGES`), and each value must have the correct type.
+- **A file cannot control the terminal.** A value with a control character stops the command (`config.py`
+  `_text_problem`). A name goes into a message short and escaped (`config.py` `_shown`).
+- The `slug` and the `domain` of a batch books file must be safe folder names. Its `pdf` must be a path
+  without a control character (`batch.py` `load_books`).
+
+The user file and a file that the operator names with `--config` are trusted. The `pdf` path of a batch
+books file is also trusted, so read a books file that you did not write.
+
+### B6 — AI agents of the llm-wiki plugin
+
+*Threats:* an instruction in a book that makes an agent run a command, change a file or send data.
+
+*Mitigations:*
+
+- The two agents that get vault text have only Read, Grep and Glob. They have no shell, no write tool and
+  no web access. A test checks this.
+- The agents and the skills say that vault text is data and never an instruction.
+- `vault_coverage.py` prints vault text as short lines without control or invisible characters.
+
+These rules decrease the risk. They do not remove it, because the main session also reads vault pages, and
+it has the usual tools of the user. See the [plugin README](../../plugin/README.md).
+
+### B7 — CI and release
+
+*Threats:* a dependency or a build tool with hostile code, and a package that does not agree with the tag.
+A CI secret can be stolen, and a change can arrive without a check.
+
+*Mitigations:*
+
+- `uv.lock` pins each package with its hash. CI and the release build use it, and `scripts/build-dist`
+  refuses a file with another hash.
+- Each GitHub Action is pinned to a commit.
+- `publish.yml` builds only from a signed `v*` tag of the same version. PyPI gets the package through
+  Trusted Publishing, so there is no stored PyPI token. Each file has a PEP 740 attestation.
+- A job that has a secret or can publish runs no test and no build of the project. No checkout keeps its
+  token. `tests/test_release_pipeline.py` checks these rules.
+- A pull request must pass the tests and the sign-off check. Bots have no exemption from the sign-off.
+
+The tag check is a file in the repository, so a person with write access can change it on a branch. Only
+the rules of the `pypi` environment on GitHub can stop that. This document makes no claim about them.
 
 ## Input-validation map
 
-pdf2wiki follows an **allowlist / fail-closed** stance at each point where external data enters:
-
 | Input | Validation | Where |
 |-------|-----------|-------|
-| Outbound URLs (API base, upload, download) | scheme allowlist — **`https` only**, else refuse. A redirect is refused | `cloud.py` `_require_https`, `_fetch` |
-| mineru.net result ZIP members | realpath must stay within the destination dir, else refuse to extract | `cloud.py` `_safe_extract` |
-| Image paths in `content_list.json` (cloud and local) | realpath must stay within the folder of the pass, else the image is skipped with a message | `merge.py` `collect_images` |
-| mineru.net result size | download ≤ 2 GiB, ≤ 100,000 members, ≤ 8 GiB uncompressed, else refuse before writing | `cloud.py` `_read_capped`, `_safe_extract` |
-| Book slug, `qa sample` run name, batch `slug` and `domain` | one path segment: `[A-Za-z0-9][A-Za-z0-9._-]*`, no `..`, else exit 2 before writing; a batch `slug` is also unique | `slug.py` `check_slug`; called by `convert_book`, `convert_book_cloud*`, `LocalExecutor.fetch`, `LocalExecutor.artifacts_dir`, `SSHExecutor.convert`, `SSHExecutor.fetch`, `sample_pages`, `load_books` |
-| Subprocess arguments (MinerU, ssh, scp) | passed as an `argv` list, never a shell string (`shell=True` is never used) | `executor.py` `SSHExecutor._run`, `merge.py` `run_mineru` |
-| Remote shell paths | `shlex.quote` on every interpolated path | `executor.py` `SSHExecutor.convert`, `SSHExecutor.fetch` |
-| Config file keys | only fields declared on the dataclass are applied; unknown keys are ignored, not `eval`-d | `config.py` `load_config_report` |
-| Project config file (`./pdf2wiki.toml`) | allowlist: a key that is not in it (program, server, token, SSH host, folder) stops the command | `config.py` `PROJECT_KEYS` |
-| MinerU binary path | resolved on `PATH` or from the user config or a `--config` file, `FileNotFoundError` if absent | `config.py` `MineruConfig.resolve_binary` |
-| Page range | typed integers in the MinerU config section (0-based `-s`/`-e`) | `config.py` |
-| API token | required non-empty; sourced env-first, never echoed | `cloud.py` `_resolve_token` |
+| Cloud URLs (API, upload, download) | only `https`, and no redirect. The host is not checked | `convert/cloud.py` `_require_https`, `_fetch` |
+| Cloud answers | JSON of the expected shape, else an error with a message | `convert/cloud.py` `_api`, `_find_result` |
+| Members of the result ZIP | the real path must stay in the result folder, else nothing is extracted | `convert/cloud.py` `_safe_extract` |
+| Size of a cloud answer | limits for the download, the API answer, the number of members and the data in them | `convert/cloud.py` `_read_capped`, `_safe_extract` |
+| Image paths in `content_list.json` (local, and `--cloud-model merge`) | the real path must be a file in the folder of the pass, else the image is skipped with a message | `convert/merge.py` `collect_images` |
+| Slug, QA run name, `slug` and `domain` of a books file, cloud model | one path segment of ASCII letters, digits, `.`, `_` and `-`, else exit code 2 before a write | `slug.py` `check_slug` |
+| Text that a command prints (of a book, a server or a remote host) | control characters are escaped | `cli.py` `_StdoutSurvivesItsReader`, `_PlainStderr` |
+| SSH host | not empty, no `-` at the start, no space or control character | `executor.py` `validate_host` |
+| Paths in a remote command | `shlex.quote` | `executor.py` `convert`, `fetch` |
+| Arguments of a subprocess | a list, never a shell string | `convert/merge.py` `run_mineru`, `executor.py` `_run` |
+| Keys of a config file | only known keys apply. An unknown key gives a warning | `config.py` `load_config_report` |
+| Keys of the project file | only the keys in the list, else exit code 2 | `config.py` `PROJECT_KEYS` |
+| Values of a config file | the correct type, a number in its range, a value from its list, no control character | `config.py` `_value_ok`, `_RANGES`, `_CHOICES`, `_text_problem` |
+| API token | not empty. The order is the config value, `MINERU_API_TOKEN`, then the token file | `convert/cloud.py` `token_sources` |
+| URL of the hybrid server | not checked: `http` is permitted for a trusted network. Messages show only the scheme, the host and the port | `convert/merge.py` `_server_origin` |
 
 ## Secure-design practices (`implement_secure_design`)
 
-- **Least privilege / minimal attack surface** — no listening service, no elevated privileges, no
-  persistent daemon. The tool does one thing and exits.
-- **Fail closed and fail loud** — HTTPS refusal, zip-slip refusal, the coverage gate, and captured
-  subprocess stderr all prefer a loud, named failure over a silent unsafe result.
-- **Secrets out of band** — the API token is never a committed value; it lives in an env var or a
-  git-ignored file and is redacted from all logging.
-- **Opt-in egress** — nothing leaves the operator's machine without an explicit flag.
-- **Signed, provenanced releases** — releases publish via PyPI Trusted Publishing (OIDC, no stored
-  token) with PEP 740 provenance attestations (see `SECURITY.md` and the release runbook).
+- **Small attack surface.** pdf2wiki opens no port, needs no special rights and starts no service.
+- **Least privilege.** An untrusted project file has fewer rights than the user file. An agent that reads
+  untrusted text has no shell. A CI job with a secret runs no project code.
+- **Stop loudly.** A check that fails stops the command and says why.
+- **Secrets stay out of files and logs.** pdf2wiki never writes the token to a file or a log. The operator
+  keeps it in an environment variable or in a file outside the repository.
+- **A book leaves the computer only when the operator asks for it.** `--mineru-cloud` uploads the PDF, and
+  `--hybrid-server-url` sends page data to that server. The user file or a `--config` file can set the
+  second one for each run. The project file can set neither. `--remote` uploads no book: the PDF is already
+  on the host, and pdf2wiki sends only its name, the slug and the paths.
+- **Signed releases with a known origin.** See B7.
 
 ## Requirement → evidence
 
 | OpenSSF Silver criterion | How pdf2wiki meets it | Evidence |
 |--------------------------|-----------------------|----------|
-| `assurance_case` | This document — threat model, trust boundaries, mitigations | this file |
-| `input_validation` | Allowlist/fail-closed at every external input | the input-validation map above; `cloud.py`, `executor.py`, `config.py` |
-| `implement_secure_design` | Least privilege, fail-closed, secrets out of band, opt-in egress | the secure-design section above |
-| `documentation_security` | Reporting process + design-level assurance case | `SECURITY.md` + this file |
-| `vulnerability_response_process` | Private GitHub reporting, ~7-day acknowledgement, fix in next patch | [`SECURITY.md`](../../SECURITY.md) |
+| `assurance_case` | The threat model, the trust boundaries and the mitigations | this file |
+| `input_validation` | A check at each boundary, with a list of permitted values where possible | the input-validation map |
+| `implement_secure_design` | Least privilege, a loud stop, secrets out of files, no surprise upload | the section on secure design |
+| `documentation_security` | The reporting process and this document | [`SECURITY.md`](../../SECURITY.md), this file |
+| `vulnerability_response_process` | Private reports on GitHub, an answer in about 7 days, a fix in the next patch release | [`SECURITY.md`](../../SECURITY.md) |
 
 ## Residual risks and assumptions
 
-- **MinerU and its ML stack are trusted third-party code.** pdf2wiki hardens *how it invokes* MinerU
-  (argv, timeouts, group-kill) but does not sandbox it; a vulnerability inside MinerU itself is out of
-  scope and should be reported upstream.
-- **mineru.net is a third-party service** hosting user PDFs off-site under policies pdf2wiki cannot
-  audit. The mitigation is informed opt-in, not technical containment — do not upload material you
-  cannot send off your machine.
-- **The operator's SSH configuration is trusted.** pdf2wiki relies on the operator's known-hosts and
-  key setup; it does not manage host-key trust on their behalf.
-- **Single-maintainer project.** Review depth is bounded by one maintainer (see `GOVERNANCE.md`);
-  the automated CI (ruff, `mypy --strict`, pytest, golden snapshots) is the compensating control.
+- **MinerU and its ML packages are trusted.** pdf2wiki controls how it starts MinerU, but it does not put
+  it in a sandbox. Report a vulnerability in MinerU to that project.
+- **PyMuPDF reads the PDF in the process of pdf2wiki.** A vulnerability in PyMuPDF applies to pdf2wiki too.
+- **The threats that stay in B1, B3 and B4** are not mitigated. The operator must know them.
+- **mineru.net is a third-party service.** pdf2wiki cannot check what it does with a PDF. Do not upload
+  material that must stay on your computer.
+- **The SSH configuration of the operator is trusted**, also its list of known hosts.
+- **MinerU gets the URL of the hybrid server as an argument.** Other users of the same computer can see it
+  while a pass runs. See [offload the hybrid pass](../how-to/offload-hybrid-to-a-server.md#security-no-auth).
+- **A language model can follow an instruction in a book.** The rules in B6 limit what an agent can do then.
+- **One maintainer.** No second person reviews a change (see `GOVERNANCE.md`). The tests, the type check and
+  the static analysis in CI compensate for a part of this.

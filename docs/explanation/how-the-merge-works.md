@@ -35,10 +35,21 @@ listing numbers, captions, and markdown escapes stripped; long base64/key blobs 
 - **tokens match** → use the hybrid body, because it carries better indentation. Counted `code_verified`.
   If the hybrid indentation still fails a Python `ast.parse` sanity check, the block is marked
   `code_indent_flagged`.
-- **tokens diverge** → the VLM changed the code. Keep the **pipeline tokens** (the truth), re-apply the
-  hybrid indentation onto them where the lines align, and mark the block with a
-  [`code-verify` comment](../reference/output-layout.md#code-verify-markers). Counted `code_flagged`.
+- **tokens diverge** → one of the passes is wrong, and the **PDF text layer** decides. The VLM can invent
+  characters. The pipeline pass can lose some, such as a closing quote, a `/` or a `...` prompt.
+  - The text layer confirms the hybrid body: use the **characters of the PDF**, with the indentation and
+    the blank lines of the hybrid body. There is no divergence comment. If only the VLM gives the
+    indentation, a comment says so. Counted `code_hybrid_vouched`.
+  - In all other cases: keep the **pipeline tokens**, re-apply the hybrid indentation onto them where the
+    lines align, and mark the block with a
+    [`code-verify` comment](../reference/output-layout.md#code-verify-markers). Counted `code_flagged`.
 - **no hybrid match** → use the pipeline body as-is. Counted `code_pipeline_only`.
+
+The comparison uses the text-layer lines inside the box of the pipeline block. The hybrid body must be
+equal to all of them, line by line. Spaces next to a symbol can differ, because the output has the spaces
+of the PDF. The pipeline body must
+be the same lines with characters missing. Thus a swap never loses or repeats a line, also when the two
+passes split a listing differently or a listing runs over a page break.
 
 After the merge, the converter takes the **indentation from the PDF text layer** when it can. The
 PDF draws code indentation as space glyphs, or it puts each line at its indented x position. A code
@@ -76,8 +87,8 @@ No number can change. The converter compares the numbers digit by digit, because
 digits. A number on one side only is not a change. The title of the box becomes bold text, not a
 heading.
 
-The result: you never get hallucinated code silently. Divergences are preserved as pipeline truth and
-visibly flagged.
+The result: you never get hallucinated code silently. When the passes diverge, the output has code that
+the PDF confirms, or the pipeline tokens with a visible flag.
 
 ## Characters the extraction lost
 

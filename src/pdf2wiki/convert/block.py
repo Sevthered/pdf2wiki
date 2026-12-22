@@ -188,11 +188,19 @@ class Block:
     @property
     def code_path(
         self,
-    ) -> Literal["verified", "flagged", "pipeline_only", "textlayer", "hybrid_only"] | None:
+    ) -> (
+        Literal[
+            "verified", "flagged", "pipeline_only", "textlayer", "hybrid_only", "hybrid_vouched"
+        ]
+        | None
+    ):
         return self.raw.get("_code_path")
 
     @code_path.setter
     def code_path(
-        self, v: Literal["verified", "flagged", "pipeline_only", "textlayer", "hybrid_only"]
+        self,
+        v: Literal[
+            "verified", "flagged", "pipeline_only", "textlayer", "hybrid_only", "hybrid_vouched"
+        ],
     ) -> None:
         self.raw["_code_path"] = v

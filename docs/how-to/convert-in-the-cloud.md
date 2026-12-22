@@ -87,8 +87,9 @@ conversion in the cloud). If you pass them together, the command exits with an e
 
 `merge` submits the PDF twice (`model_version=pipeline` and `model_version=vlm`) and pulls back each
 pass's `content_list.json`. It feeds both into the same base-driven merge the local converter uses.
-Blocks are matched by page and bbox-IoU. Code takes pipeline tokens, re-indented from vlm, and
-tables and diagrams take the vlm grid and Mermaid. The PDF's own ToC still drives chapter
+Blocks are matched by page and bbox-IoU. Code takes pipeline tokens, re-indented from vlm. When the
+passes disagree and the text layer of the PDF confirms the vlm code, it takes the vlm code. Tables and
+diagrams take the vlm grid and Mermaid. The PDF's own ToC still drives chapter
 normalization, read locally. Output is identical in shape to every other path (`<slug>.md` +
 `blocks.json` + `images/`), and is phase5-ready.
 
@@ -124,8 +125,8 @@ extra_formats = ["latex"]            # optional; e.g. LaTeX for formula-heavy bo
   quota and doubles egress. Budget accordingly on large books.
 - **Cloud output is not byte-identical to the local converter.** mineru.net runs its own MinerU
   version, which evolves. Block boundaries and a few merge decisions therefore differ from an on-box run.
-  `merge` keeps code *clean*, because pipeline tokens win. That is what matters. Do not expect a
-  bit-for-bit match.
+  `merge` keeps code *clean*, because vlm tokens win only when the PDF confirms them. That is what
+  matters. Do not expect a bit-for-bit match.
 - **Math not yet validated on this path.** The `equation` LaTeX field has not been fidelity-checked
   through the cloud. For formula-heavy books try `extra_formats = ["latex"]` and **verify the output**.
 - **No automatic chunking.** Split a book over the per-file page cap by hand before you upload it.

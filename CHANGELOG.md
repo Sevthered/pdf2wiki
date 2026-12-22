@@ -7,6 +7,22 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- **Code indentation from the PDF text layer (#183).** The pipeline pass removes the leading
+  whitespace of code lines. The hybrid VLM guesses the indentation, and its guess can be valid
+  Python with the wrong nesting. Now `convert` takes the indentation from the PDF text layer after
+  the merge. The PDF draws the indentation as space glyphs, or it puts each line at its indented
+  x position. A code font is monospace by its name, or when 16 or more of its used glyphs have one
+  width. Thus a Type3 code font with no name is monospace too. The leading width is the drawn
+  spaces plus the x position of the line from the left margin of the page, in glyph widths.
+  A code block changes only when each line matches one contiguous run of text-layer lines on its
+  page or the next page. All such runs must have the same relative nesting, the nesting must not
+  be flat, and there must be no tabs. A block that looks like Python and parsed before must parse
+  after. Body-font lines
+  at the start of a block that have no text-layer twin, such as a wrapped caption tail, do not stop
+  the match. Annotation-legend lines such as `#A Working memory tier` at the end of a block do not
+  stop it either. In code that only the VLM read, each line must match, because a line with no twin
+  can be a VLM error. The code-verify comment tells when the indentation comes from the text layer.
+  The log line `text-layer indent:` gives the count of each result.
 - **H1 lines that are not chapters (#180).** `phase5` made a chapter file from each H1 line. In some
   converted books, an H1 is only a chapter number (`# 13`, then `## Java`), a copy of the title
   (`# 9: Podman as a service`, then `# Podman as a service`) or a comment outside a fence. A new step,

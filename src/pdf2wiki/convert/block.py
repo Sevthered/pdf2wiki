@@ -166,6 +166,26 @@ class Block:
         self.raw["_reindented"] = v
 
     @property
+    def text_layer_indent(self) -> bool | Literal["unparsed"]:
+        """True: the PDF text layer gave the indentation. 'unparsed': it gave it, but the block
+        still fails a Python parse check. False: the text layer did not give it."""
+        v = self.raw.get("_ti", False)
+        return "unparsed" if v == "unparsed" else bool(v)
+
+    @text_layer_indent.setter
+    def text_layer_indent(self, v: bool | Literal["unparsed"]) -> None:
+        self.raw["_ti"] = v
+
+    @property
+    def tokens_vouched(self) -> bool:
+        """Every code line matched one contiguous run of the PDF text layer."""
+        return bool(self.raw.get("_tok_ok", False))
+
+    @tokens_vouched.setter
+    def tokens_vouched(self, v: bool) -> None:
+        self.raw["_tok_ok"] = v
+
+    @property
     def code_path(
         self,
     ) -> Literal["verified", "flagged", "pipeline_only", "textlayer", "hybrid_only"] | None:

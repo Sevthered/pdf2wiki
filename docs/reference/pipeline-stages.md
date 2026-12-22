@@ -18,8 +18,8 @@ Input: one PDF. Output root: `<out_root>/<slug>/`.
    whose base blocks include tables, images, code, equations, or charts), grouped into contiguous runs
    capped at `maxrun` pages.
 4. **Merge** — base-driven graft by page + bounding-box overlap (see
-   [how the merge works](../explanation/how-the-merge-works.md)). Then the converter repairs U+FFFD
-   characters from the PDF text layer.
+   [how the merge works](../explanation/how-the-merge-works.md)). Then the converter takes code
+   indentation from the PDF text layer, and repairs U+FFFD characters from it.
 5. **Chapter normalize** — the PDF's bookmarks (ToC) correct chapter boundaries: the level-1
    bookmarks, and the chapter bookmarks under a Part.
 6. **Render + write** — one `.md`, an `images/` folder, `blocks.json`, and `book.json`.

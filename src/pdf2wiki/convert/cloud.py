@@ -31,10 +31,12 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 import time
+import traceback
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from io import BytesIO
 from types import ModuleType
@@ -60,23 +62,69 @@ class CloudError(RuntimeError):
 
 def _redact_url(u: str) -> str:
     """Drop the query string from a URL before logging it — a mineru.net presigned upload/download
-    URL carries its signature there and is itself a capability credential (Log-Redaction)."""
+    URL carries its signature there and is itself a capability credential (Log-Redaction). A
+    `user:password@` before the host is dropped too."""
     try:
         p = urlparse(u)
-        return f"{p.scheme}://{p.netloc}{p.path}"
+        if "@" in u.replace(p.netloc, "", 1):
+            return "<url>"  # an unescaped `/`, `?` or `#` in a password splits it: show nothing
+        host = p.netloc.rpartition("@")[2]
+        return _plain(f"{p.scheme}://{host}{p.path}" if host else p.path)
     except Exception:
         return "<url>"
+
+
+# A query (`?key=value...`) inside other text, with or without a URL before it, also percent-encoded.
+_QUERY = re.compile(r"""(?:\?|%3f)[^\s"'<>]*?(?:=|%3d)[^\s"'<>]*""", re.IGNORECASE)
+
+
+def _plain(text: Any, secrets: Iterable[str] = ()) -> str:
+    """Text from a server as one line of at most 200 printable characters, for a message. A server
+    can quote the request, so each of `secrets` and the query of any URL are taken out."""
+    line = " ".join(str(text)[:20_000].split())
+    line = "".join(c for c in line if c.isprintable())  # first: such a character can split a secret
+    line = _QUERY.sub("?...", line)  # before the secrets: the `<` below would end a query early
+    for secret in secrets:
+        if len(secret) >= 8:  # a shorter value is no secret, and would only damage the message
+            line = line.replace(secret, "<secret>")
+    return line[:200]
+
+
+def _origin_of(url: str) -> str:
+    """scheme://host of a URL that the server chose. Its path can hold a token too."""
+    p = urlparse(_redact_url(url))
+    return f"{p.scheme}://{p.netloc}" if p.netloc else "another path"
+
+
+def _why(e: BaseException) -> str:
+    """The reason of a failed `requests` call, without the text of the exception: that text holds
+    the full URL, and a presigned URL is a credential. The cause below it (`Connection refused`, a
+    failed certificate check) comes from the system and holds no URL."""
+    found = [e]
+    for x in found:  # grows while it runs: the causes, breadth first
+        if len(found) > 50:
+            break
+        # the exceptions of requests are an OSError too, and their text holds the URL
+        library = type(x).__module__.partition(".")[0] in ("requests", "urllib3")
+        if isinstance(x, OSError) and x.strerror and not library:
+            return f"{type(e).__name__} ({_plain(x.strerror)})"
+        below = (x.__cause__, x.__context__, getattr(x, "reason", None), *x.args)
+        found += [y for y in below if isinstance(y, BaseException) and y not in found]
+    return type(e).__name__
 
 
 def _require_https(u: str, what: str) -> str:
     """Refuse a non-HTTPS URL before we send the Bearer token or the PDF over it. A config override
     or a MITM'd/poisoned API response could downgrade to http:// and leak the credential/data
     (JSON-Web-Token: token is only Base64, must travel over TLS; SSRF-in-APIs: don't blindly follow
-    a server-supplied URL)."""
-    scheme = urlparse(u).scheme
+    a server-supplied URL). The calls do not follow a redirect, so this first URL is the only one."""
+    try:
+        scheme = urlparse(u).scheme
+    except (ValueError, AttributeError, TypeError) as e:  # `https://[bad`, or not a string
+        raise CloudError(f"the {what} URL from the server is not valid") from e
     if scheme != "https":
         raise CloudError(
-            f"refusing to use non-HTTPS {what} URL ({scheme or 'no'}-scheme): the "
+            f"refusing to use non-HTTPS {what} URL ({_plain(scheme) or 'no'}-scheme): the "
             f"Bearer token / PDF must not travel unencrypted"
         )
     return u
@@ -86,6 +134,7 @@ def _require_https(u: str, what: str) -> str:
 # Markdown, the JSON sidecars and the page images. They stop a broken or hostile response from
 # filling the memory (the download) or the disk (the extraction).
 MAX_DOWNLOAD_BYTES = 2 * 1024**3
+MAX_ANSWER_BYTES = 16 * 1024**2  # a JSON answer
 MAX_UNZIPPED_BYTES = 8 * 1024**3
 MAX_MEMBERS = 100_000
 
@@ -97,7 +146,17 @@ def _safe_extract(zbytes: bytes, dest_dir: str) -> None:
 
     The member count and the sum of the declared sizes are checked before anything is written.
     The declared size is a safe bound: `zipfile` never reads more than it for a member, and a member
-    with more data fails its CRC check."""
+    with more data fails its CRC check. A damaged archive is a CloudError too."""
+    try:
+        _extract(zbytes, dest_dir)
+    except CloudError:
+        raise
+    except Exception as e:  # each compression method and each bad name has its own exception
+        raise CloudError(f"cannot extract the result zip: {type(e).__name__}: {_plain(e)}") from e
+
+
+def _extract(zbytes: bytes, dest_dir: str) -> None:
+    """The checks and the extraction of `_safe_extract`."""
     with zipfile.ZipFile(BytesIO(zbytes)) as z:
         infos = z.infolist()
         if len(infos) > MAX_MEMBERS:
@@ -113,9 +172,11 @@ def _safe_extract(zbytes: bytes, dest_dir: str) -> None:
         dest_real = os.path.realpath(dest_dir)
         for name in z.namelist():
             target = os.path.realpath(os.path.join(dest_dir, name))
+            if target.casefold() == os.path.join(dest_real, ".done").casefold():
+                raise CloudError("refusing a result zip with a `.done` member: that is the marker")
             if target != dest_real and not target.startswith(dest_real + os.sep):
                 raise CloudError(
-                    f"refusing to extract unsafe zip member '{name}' (escapes {dest_dir})"
+                    f"refusing to extract unsafe zip member '{_plain(name)}' (escapes {dest_dir})"
                 )
         z.extractall(dest_dir)
 
@@ -211,6 +272,72 @@ def _requests() -> ModuleType:
     return requests
 
 
+def _fetch(method: str, url: str, what: str, *, limit: int, **kw: Any) -> tuple[int, bytes]:
+    """Send one request and return the status and the body. Every request of this module goes
+    through here, because each answer is untrusted:
+
+    - A redirect is refused. Its target can be `http://` or an internal address, and `requests`
+      would send the PDF there again. The API and the presigned URLs need no redirect.
+    - The body of a 200 answer has at most `limit` bytes. Of any other body, only the start is read,
+      and a problem there never hides the status.
+    - Every failure is a CloudError whose text holds no URL query. `from None` keeps the original
+      exception, which holds the full URL, out of a traceback too.
+    """
+    requests = _requests()
+    try:
+        with requests.Session() as session:
+            # allow_redirects=False is not enough: requests still parses the target, and reads the
+            # whole body of the redirect into the memory
+            session.get_redirect_target = lambda resp: None
+            r = session.request(method, url, stream=True, allow_redirects=False, **kw)
+            if 300 <= r.status_code < 400:
+                target = _origin_of(r.headers.get("Location") or "")
+                r.close()
+                raise CloudError(
+                    f"{what} -> HTTP {r.status_code}: a redirect to {target}, and pdf2wiki does "
+                    "not follow it"
+                )
+            if r.status_code != 200:
+                return r.status_code, _start_of_body(r)
+            return 200, _read_capped(r, limit, what)
+    except requests.RequestException as e:
+        raise CloudError(f"{what} unreachable: {_why(e)}", transient=True) from None
+    except ValueError as e:  # a host name that urllib3 refuses, a header that it cannot decode
+        raise CloudError(f"{what}: the URL or the answer is not valid ({_why(e)})") from None
+
+
+def _start_of_body(r: Any) -> bytes:
+    """At least the first 64 KiB of an error body, or as much of it as can be read."""
+    start = b""
+    with contextlib.suppress(Exception):
+        for chunk in r.iter_content(chunk_size=8 * 1024):  # a chunk can be much shorter
+            start += chunk
+            if len(start) >= 64 * 1024:
+                break
+    with contextlib.suppress(Exception):
+        r.close()
+    return start
+
+
+def _text(body: bytes) -> str:
+    """The body as text for a message. The charset that the server declares is not used: it can be
+    one that Python cannot decode with."""
+    return body.decode("utf-8", errors="replace")
+
+
+def _json(body: bytes) -> Any:
+    """The JSON value of a body. `json` finds UTF-8, UTF-16 and UTF-32 by itself. GB 18030 holds GBK
+    and GB 2312, which a Chinese service can use. A file name must survive, because the poll looks
+    for it. With any other encoding, only text that is not ASCII is damaged."""
+    try:
+        return json.loads(body)
+    except ValueError:
+        pass
+    with contextlib.suppress(ValueError):
+        return json.loads(body.decode("gb18030"))
+    return json.loads(_text(body))
+
+
 @dataclass
 class TokenSource:
     """One place a token is configured. `load()` returns the stripped token ("" when the source
@@ -298,39 +425,62 @@ def _api(
 ) -> Any:
     """One JSON API call to mineru.net. Returns the `data` payload; raises CloudError on HTTP/API error.
     Network drops and 429/5xx are flagged transient (retryable); other errors are permanent."""
-    requests = _requests()
+    call = f"{method} {_plain(_redact_url(url), [token])}"  # the server chose the batch id in it
     headers = {"Authorization": f"Bearer {token}"}
-    try:
-        r = requests.request(method, url, headers=headers, json=body, timeout=timeout)
-    except requests.RequestException as e:
-        raise CloudError(f"{method} {url} unreachable: {e}", transient=True) from e
-    if r.status_code != 200:
+    status, raw = _fetch(
+        method, url, call, limit=MAX_ANSWER_BYTES, headers=headers, json=body, timeout=timeout
+    )
+    if status != 200:
         raise CloudError(
-            f"{method} {url} -> HTTP {r.status_code}: {r.text[:200].replace(chr(10), ' ')}",
-            transient=_transient_status(r.status_code),
+            f"{call} -> HTTP {status}: {_plain(_text(raw), [token])}",
+            transient=_transient_status(status),
         )
-    payload = r.json()
+    try:
+        payload = _json(raw)
+    except RecursionError:
+        raise CloudError(f"{call} -> an answer that is nested too deep") from None
+    except ValueError:
+        # A gateway sends an HTML page with status 200 at times: that must not end a paid parse.
+        # The text stays out of the message: a damaged answer can hold a presigned URL.
+        raise CloudError(
+            f"{call} -> an answer of {len(raw)} bytes that is not JSON", transient=True
+        ) from None
+    if not isinstance(payload, dict):
+        raise CloudError(f"{call} -> unexpected answer: {type(payload).__name__}, not an object")
     if payload.get("code") != 0:  # API-level error (bad request, quota) = permanent
-        raise CloudError(f"{method} {url} -> API code {payload.get('code')}: {payload.get('msg')}")
+        raise CloudError(
+            f"{call} -> API code {_plain(payload.get('code'), [token])}: "
+            f"{_plain(payload.get('msg'), [token])}"
+        )
+    if "data" not in payload:
+        raise CloudError(f"{call} -> unexpected answer: no `data`")
     return payload["data"]
+
+
+def _find_result(data: Any, name: str) -> dict[str, Any] | None:
+    """The entry of file `name` in a poll answer. None while the server does not list it yet."""
+    results = data.get("extract_result") if isinstance(data, dict) else data
+    if not isinstance(data, dict) or not isinstance(results, (list, type(None))):
+        raise CloudError("unexpected poll response shape: `extract_result` is not a list")
+    items = (x for x in results or [] if isinstance(x, dict))
+    return next((x for x in items if x.get("file_name") == name), None)
 
 
 def _put_file(upload_url: str, pdf_path: str, timeout: int = 300) -> None:
     """Upload the PDF to a mineru.net pre-signed URL. PUT with NO Content-Type (the URL is signed
     without one; adding one breaks the OSS signature)."""
-    requests = _requests()
     _require_https(upload_url, "upload")
+    what = f"upload PUT to {_redact_url(upload_url)}"
     with open(pdf_path, "rb") as f:
-        try:
-            r = requests.put(upload_url, data=f, timeout=timeout)
-        except requests.RequestException as e:
-            raise CloudError(
-                f"upload PUT to {_redact_url(upload_url)} unreachable: {e}", transient=True
-            ) from e
-    if r.status_code != 200:
+        status, raw = _fetch(
+            "PUT", upload_url, what, limit=MAX_ANSWER_BYTES, data=f, timeout=timeout
+        )
+    if status != 200:
+        # Only the error code of the storage, not its text: that quotes the signature in many forms.
+        code = re.search(r"<Code>([A-Za-z]{1,60})</Code>", _text(raw))
         raise CloudError(
-            f"upload PUT -> HTTP {r.status_code}: {r.text[:200].replace(chr(10), ' ')}",
-            transient=_transient_status(r.status_code),
+            f"{what} -> HTTP {status} {code[1] if code else ''}".rstrip(),
+            transient=_transient_status(status),
         )
 
 
@@ -421,7 +571,9 @@ def _run_cloud_pass(
         batch_id = sub["batch_id"]
         upload_url = sub["file_urls"][0]
     except (KeyError, IndexError, TypeError) as e:
-        raise CloudError(f"unexpected submit response shape ({model_version}): {e}") from e
+        raise CloudError(
+            f"unexpected submit response shape ({model_version}): {type(e).__name__}"
+        ) from e
 
     # Step 2: upload the bytes (retry transient; _put_file enforces https on the presigned URL).
     _retry(
@@ -431,7 +583,7 @@ def _run_cloud_pass(
         base_delay=c.retry_base_delay,
         say=say,
     )
-    say(f"[{model_version}] uploaded; batch={batch_id}; polling…")
+    say(f"[{model_version}] uploaded; batch={_plain(batch_id, [token])}; polling…")
 
     # Step 3: poll until this file is done (or failed). Tolerate a bounded run of transient poll
     # errors (a network blip mid-poll must NOT fail an otherwise-healthy parse) — Backoff-Retries.
@@ -452,7 +604,7 @@ def _run_cloud_pass(
                 continue
             raise
         transient_fails = 0
-        item = next((x for x in data.get("extract_result", []) if x.get("file_name") == name), None)
+        item = _find_result(data, name)
         if item:
             state = item.get("state")
             if state == "done":
@@ -462,43 +614,30 @@ def _run_cloud_pass(
                 break
             if state == "failed":
                 raise CloudError(
-                    f"cloud parse failed for '{name}' ({model_version}): {item.get('err_msg')}"
+                    f"cloud parse failed for '{name}' ({model_version}): {_plain(item.get('err_msg'), [token])}"
                 )
-            prog = item.get("extract_progress", {})
+            prog = item.get("extract_progress")
+            if not isinstance(prog, dict):
+                prog = {}
+            done, total = prog.get("extracted_pages", "?"), prog.get("total_pages", "?")
             say(
-                f"  [{model_version}] state={state} {prog.get('extracted_pages', '?')}/{prog.get('total_pages', '?')}"
+                f"  [{model_version}] state={_plain(state, [token])} {_plain(done, [token])}/{_plain(total, [token])}"
             )
         time.sleep(6)
     if not zip_url:
         raise CloudError(
-            f"timed out after {timeout or c.poll_timeout}s waiting for batch {batch_id} ({model_version})"
+            f"timed out after {timeout or c.poll_timeout}s waiting for batch {_plain(batch_id, [token])} ({model_version})"
         )
     _require_https(zip_url, "result-download")
 
     # Step 4: download the result ZIP (retry transient) and extract it with zip-slip guarding.
-    def _download() -> Any:  # requests is Any-typed at the _requests() boundary
-        requests = _requests()
-        try:
-            resp = requests.get(zip_url, timeout=300, stream=True)
-        except requests.RequestException as e:
-            raise CloudError(
-                f"result download from {_redact_url(zip_url)} failed ({model_version}): {e}",
-                transient=True,
-            ) from e
-        if resp.status_code != 200:
-            with contextlib.suppress(Exception):
-                resp.close()
-            raise CloudError(
-                f"result download -> HTTP {resp.status_code} ({model_version})",
-                transient=_transient_status(resp.status_code),
-            )
-        try:
-            return _read_capped(resp, MAX_DOWNLOAD_BYTES, f"the result zip ({model_version})")
-        except requests.RequestException as e:  # the connection broke while the body streamed
-            raise CloudError(
-                f"result download from {_redact_url(zip_url)} failed ({model_version}): {e}",
-                transient=True,
-            ) from e
+    what = f"result download from {_redact_url(zip_url)} ({model_version})"
+
+    def _download() -> bytes:
+        status, raw = _fetch("GET", zip_url, what, limit=MAX_DOWNLOAD_BYTES, timeout=300)
+        if status != 200:
+            raise CloudError(f"{what} -> HTTP {status}", transient=_transient_status(status))
+        return raw
 
     zbytes = _retry("download", _download, tries=c.retries, base_delay=c.retry_base_delay, say=say)
     _safe_extract(zbytes, dest_dir)
@@ -590,8 +729,13 @@ def convert_book_cloud(
         )
         if not md_member:
             raise CloudError(f"result has no full.md under {pass_dir}")
-        with open(md_member, encoding="utf-8") as f:
-            md_text = f.read()
+        try:
+            with open(md_member, encoding="utf-8") as f:
+                md_text = f.read()
+        except (IsADirectoryError, UnicodeDecodeError) as e:
+            raise CloudError(
+                f"cannot read {md_member} as UTF-8 text. {_REDO.format(pass_dir)}"
+            ) from e
         os.makedirs(work, exist_ok=True)
         with open(os.path.join(work, f"{slug}.md"), "w", encoding="utf-8") as f:
             f.write(md_text)
@@ -611,22 +755,43 @@ def convert_book_cloud(
         return False, "\n".join(lines)
 
 
+# The pass is cached before its files are read, so a second run would stop at the same file.
+_REDO = "Delete the folder {} to run the pass again."
+
+
 def _load_cloud_content_list(pass_dir: str) -> list[dict[str, Any]]:
     """Load a cloud pass's `*_content_list.json` and adapt it to what merge() consumes:
     inject `abs_page` (cloud page_idx is already whole-doc absolute — no per-chunk offset) and
-    `_imgdir` (this pass's extraction dir, for collect_images). Returns the block list."""
+    `_imgdir` (this pass's extraction dir, for collect_images). Returns the block list.
+    Raises CloudError for a file that is not a JSON list of blocks."""
     cl = glob.glob(f"{pass_dir}/*_content_list.json") + glob.glob(
         f"{pass_dir}/*/*_content_list.json"
     )
     cl = [p for p in cl if not p.endswith("_content_list_v2.json")]
     if not cl:
         raise CloudError(f"no *_content_list.json under {pass_dir}")
-    with open(cl[0], encoding="utf-8") as f:
-        blocks: list[dict[str, Any]] = json.load(f)
     imgdir = os.path.dirname(cl[0])
-    for b in blocks:
-        b["abs_page"] = int(b.get("page_idx", 0))
-        b["_imgdir"] = imgdir
+    try:
+        with open(cl[0], encoding="utf-8") as f:
+            blocks: list[dict[str, Any]] = json.load(f)
+        if not isinstance(blocks, list):
+            raise TypeError("not a list")
+        for b in blocks:
+            b["abs_page"] = int(b.get("page_idx", 0))
+            b["_imgdir"] = imgdir
+    # A folder with that name. ValueError: not JSON, or not UTF-8. The others: a block or a page
+    # number of the wrong type
+    except (
+        IsADirectoryError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        OverflowError,
+        RecursionError,
+    ) as e:
+        raise CloudError(
+            f"{cl[0]} is not a list of blocks ({type(e).__name__}). {_REDO.format(pass_dir)}"
+        ) from e
     return blocks
 
 
@@ -660,6 +825,7 @@ def convert_book_cloud_merge(
     c = cfg.mineru_cloud
 
     lines: list[str] = []
+    passes: list[str] = []  # the folders of the two passes, once both are complete
 
     def say(msg: str) -> None:
         print(msg)
@@ -701,13 +867,17 @@ def convert_book_cloud_merge(
         )
         hybrid = _load_cloud_content_list(hyb_dir)  # indentation + tables/Mermaid (corrupts code)
 
+        try:
+            with pymupdf.open(pdf_path) as doc:  # PDF is local (we uploaded it) → ToC available
+                toc_ch = toc_chapters(doc)
+        except Exception as e:  # moved or changed since the upload: the two passes are good
+            raise CloudError(f"cannot open PDF '{pdf_path}' again: {_plain(e)}") from e
+        passes = [base_dir, hyb_dir]
         wm = detect_watermarks(base, pages)
         if wm:
             say(f"watermark(s) auto-detected: {[w[:50] for w in wm]}")
         final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2)
 
-        with pymupdf.open(pdf_path) as doc:  # PDF is local (we uploaded it) → ToC available
-            toc_ch = toc_chapters(doc)
         if toc_ch:
             final, toc_stats = normalize_chapters_from_toc(final, toc_ch)
             say(f"chapter normalize from ToC: {toc_stats}")
@@ -727,4 +897,20 @@ def convert_book_cloud_merge(
         return True, "\n".join(lines)
     except (CloudError, CoverageError) as e:
         say(f"FAILED (mineru.net Cloud merge): {e}")
+        return False, "\n".join(lines)
+    except Exception as e:
+        if not passes:  # before the merge: not a problem of the two results
+            raise
+        if isinstance(e, OSError):  # a full disk or a missing permission: the two passes are good
+            say(f"FAILED (mineru.net Cloud merge): cannot write the book to {work}: {_plain(e)}")
+            return False, "\n".join(lines)
+        # The fields of a block are not checked one by one, so a wrong type stops the merge or the
+        # write somewhere below. The place is in the message, because it can be a bug of pdf2wiki.
+        at = traceback.extract_tb(e.__traceback__)[-1]
+        where = f"{os.path.basename(at.filename)}:{at.lineno}"
+        say(
+            f"FAILED (mineru.net Cloud merge): cannot merge the two results: {type(e).__name__} at "
+            f"{where}: {_plain(e)}. A result can be damaged: delete the folders "
+            f"{' and '.join(passes)} to run the passes again."
+        )
         return False, "\n".join(lines)

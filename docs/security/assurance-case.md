@@ -77,10 +77,16 @@ following an attacker-supplied non-HTTPS URL (SSRF-adjacent).
   presigned upload URL, and the result-download URL each pass through `_require_https`
   (`cloud.py`), which refuses any scheme other than `https`. Call sites: `_put_file` (upload), `_api`
   (API base) and `_run_cloud_pass` (download).
+- **No redirect is followed.** Every request goes through one function, `_fetch` (`cloud.py`). It stops at
+  a 3xx answer. Thus a server cannot move a transfer to `http://` or to an internal address.
 - **The token is never logged or written to disk.** It is resolved from config → `MINERU_API_TOKEN`
   env → an operator-managed token file, env preferred (`cloud.py` `_resolve_token`), sent only in
   an `Authorization: Bearer` header over TLS, and any URL is passed through `_redact_url`
-  (`cloud.py`) — which strips the query string — before it is logged.
+  (`cloud.py`) — which strips the query string — before it is logged. The text of a network exception
+  holds the full URL, so the message gives only its type and the system error (`_why`).
+- **A malformed answer is a named error.** An API answer, a result ZIP or a block list that does not have
+  the expected shape stops the run with a message. Text from the server is cut to 200 printable
+  characters, without the token and without the query of a URL, before it is shown (`_plain`).
 - **Zip-slip is blocked.** The result ZIP is extracted by `_safe_extract` (`cloud.py`), which
   resolves each member's real path and rejects any member that does not stay within the destination
   directory *before* calling `extractall`.
@@ -89,7 +95,8 @@ following an attacker-supplied non-HTTPS URL (SSRF-adjacent).
   that pass. It logs and removes any other path. The local MinerU output (B2) goes through the same
   check.
 - **The result has size limits.** The download is streamed and refused past `MAX_DOWNLOAD_BYTES`
-  (2 GiB), and a declared `Content-Length` above it is refused before the body is read
+  (2 GiB). A JSON answer is refused past `MAX_ANSWER_BYTES` (16 MiB), and only the first 64 KiB of an
+  error body are read. A declared `Content-Length` above the limit is refused before the body is read
   (`cloud.py` `_read_capped`). `_safe_extract` refuses an archive with more than `MAX_MEMBERS`
   (100,000) members or more than `MAX_UNZIPPED_BYTES` (8 GiB) of declared uncompressed data. It
   checks both before it writes a file. The declared size is a safe bound, because `zipfile` never
@@ -116,7 +123,7 @@ pdf2wiki follows an **allowlist / fail-closed** stance at each point where exter
 
 | Input | Validation | Where |
 |-------|-----------|-------|
-| Outbound URLs (API base, upload, download) | scheme allowlist — **`https` only**, else refuse | `cloud.py` `_require_https` |
+| Outbound URLs (API base, upload, download) | scheme allowlist — **`https` only**, else refuse. A redirect is refused | `cloud.py` `_require_https`, `_fetch` |
 | mineru.net result ZIP members | realpath must stay within the destination dir, else refuse to extract | `cloud.py` `_safe_extract` |
 | Image paths in `content_list.json` (cloud and local) | realpath must stay within the folder of the pass, else the image is skipped with a message | `merge.py` `collect_images` |
 | mineru.net result size | download ≤ 2 GiB, ≤ 100,000 members, ≤ 8 GiB uncompressed, else refuse before writing | `cloud.py` `_read_capped`, `_safe_extract` |

@@ -33,7 +33,7 @@ import textwrap
 import threading
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 from urllib.parse import urlparse
@@ -1657,6 +1657,134 @@ def repair_fffd(final: list[dict[str, Any]], lines_at: LinesAt) -> dict[str, int
     return st
 
 
+# ---------- characters that the PDF does not give ----------
+# A PDF can draw a glyph that has no character, because the font of the book did not have it. The text
+# layer gives U+0000 or a noncharacter for it, and MinerU writes U+0000. The character is not in the
+# PDF, so it cannot be restored. The page decides what to write. A glyph that prints as nothing stays
+# U+0000, and phase 5 (illegal_codepoints) drops it. A glyph that the reader sees, such as a "missing
+# glyph" box, becomes U+FFFD: to drop it would change `'<box>': 1` to `'': 1` with no sign.
+
+NUL = chr(0)
+MIN_INK = 48  # gray levels (of 255) between the darkest and the lightest pixel of a visible glyph
+INK_DPI = 150
+
+
+class UnreadableGlyphs(NamedTuple):
+    """The glyphs with no character on one page: how many it shows, and how many print as nothing."""
+
+    shown: int
+    blank: int
+
+
+def _ink(pix: Any, box: Any) -> bool:
+    """Does the page picture show something in this box (in its pixels)?"""
+    x0, x1 = max(0, int(box.x0)), min(pix.width, int(box.x1) + 1)
+    y0, y1 = max(0, int(box.y0)), min(pix.height, int(box.y1) + 1)
+    seen = b"".join(pix.samples[y * pix.stride + x0 : y * pix.stride + x1] for y in range(y0, y1))
+    return bool(seen) and max(seen) - min(seen) >= MIN_INK
+
+
+def unreadable_glyphs(page: Any) -> UnreadableGlyphs:
+    """Count the glyphs of the page that have no character. The picture of the page is made one time,
+    and only when there is such a glyph."""
+    import pymupdf
+
+    from ..phase5.illegal_codepoints import ILLEGAL  # lazy: keep phase 5 off the convert path
+
+    boxes: list[Any] = []
+    flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    for blk in page.get_text("rawdict", flags=flags)["blocks"]:
+        for ln in blk.get("lines", []):
+            level = tuple(round(v, 3) for v in ln.get("dir", (1, 0))) == (1, 0)
+            for s in ln["spans"]:
+                for c in s["chars"]:
+                    if ord(c["c"]) not in ILLEGAL:
+                        continue
+                    x0, y0, x1, y1 = c["bbox"]
+                    if level:  # from the baseline up: the lines above and below can reach the box
+                        y0, y1 = c["origin"][1] - 0.6 * s["size"], c["origin"][1]
+                    # without the edges: the glyph at the side can reach into them
+                    dx, dy = (x1 - x0) * 0.15, (y1 - y0) * 0.1
+                    boxes.append(pymupdf.Rect(x0 + dx, y0 + dy, x1 - dx, y1 - dy))
+    if not boxes:
+        return UnreadableGlyphs(0, 0)
+    pix = page.get_pixmap(dpi=INK_DPI, colorspace=pymupdf.csGRAY)
+    # the text is in the frame of the page before /Rotate, the picture is in the frame after it
+    to_pixels = page.rotation_matrix * pymupdf.Matrix(INK_DPI / 72, INK_DPI / 72)
+    shown = sum(_ink(pix, (box * to_pixels).normalize()) for box in boxes)
+    return UnreadableGlyphs(shown, len(boxes) - shown)
+
+
+def mark_unreadable(final: list[dict[str, Any]], doc: Any, say: Callable[[str], None]) -> int:
+    """Replace each U+0000 in the written text of the blocks with U+FFFD, in place, when the page
+    shows each of its glyphs with no character. Returns the count. A block can run over a page break,
+    so a page with no such glyph gives the decision to the next one. The log gives each U+0000 that
+    is replaced, and each one that stays with no proof that it prints as nothing. This runs after the
+    text-layer steps, because they compare the raw characters."""
+    fields = (*FFFD_FIELDS, *FFFD_LIST_FIELDS, *FFFD_COUNT_ONLY, "content")
+    pages: dict[int, UnreadableGlyphs | None] = {}
+
+    def glyphs(p: int) -> UnreadableGlyphs | None:  # None: the page could not be read
+        if p not in pages:
+            pages[p] = UnreadableGlyphs(0, 0)
+            if 0 <= p < doc.page_count:
+                try:
+                    pages[p] = unreadable_glyphs(doc[p])
+                except Exception as e:  # said, never hidden: the characters stay as they are
+                    say(f"unreadable characters: page {p + 1} not checked: {e!r}")
+                    pages[p] = None
+        return pages[p]
+
+    marked: Counter[int] = Counter()
+    left: Counter[int] = Counter()
+    for b in final:
+        found = {f: v if isinstance(v, list) else [v] for f in fields if (v := b.get(f))}
+        n = sum(x.count(NUL) for v in found.values() for x in v if isinstance(x, str))
+        if not n:
+            continue
+        p = int(b["abs_page"]) if b.get("abs_page") is not None else -1
+        g = glyphs(p)
+        if p >= 0 and g == (0, 0) and glyphs(p + 1) != (0, 0):
+            p, g = p + 1, glyphs(p + 1)
+        if g and g.shown and not g.blank:
+            for f, v in found.items():
+                new = [x.replace(NUL, REPLACEMENT) if isinstance(x, str) else x for x in v]
+                b[f] = new if isinstance(b[f], list) else new[0]
+            marked[p] += n
+        elif not (g and g.blank and not g.shown):
+            left[p] += n
+    if marked:
+        say(marked_note(marked.total(), marked))
+    if left:
+        say(left_note(left.total(), left))
+    return marked.total()
+
+
+def _page_list(pages: Iterable[int]) -> str:
+    """` on page(s) 1, 5` for 0-based pages. A block with no page number has -1: it gives none."""
+    known = [str(p + 1) for p in sorted(pages) if p >= 0]
+    return f" on page(s) {', '.join(known)}" if known else ""
+
+
+def marked_note(count: int, pages: Iterable[int]) -> str:
+    return (
+        f"warning: {count} unreadable character(s){_page_list(pages)}: the PDF shows a glyph but has "
+        "no text for it, so the Markdown has U+FFFD in its place"
+    )
+
+
+def left_note(count: int, pages: Iterable[int]) -> str:
+    return (
+        f"warning: {count} unreadable character(s){_page_list(pages)} stay U+0000, and phase5 drops "
+        "them: pdf2wiki could not tell if the PDF shows a glyph for each. Compare with the PDF."
+    )
+
+
+def watermark_forms(wm: set[str]) -> set[str]:
+    """The watermarks as `detect_watermarks` read them, and as `mark_unreadable` can write them."""
+    return wm | {w.replace(NUL, REPLACEMENT) for w in wm}
+
+
 # ---------- code indentation from the text layer (#183) ----------
 # The pipeline pass drops the leading whitespace of code lines, and the hybrid VLM guesses it. Its
 # guess can be valid Python with the wrong nesting, which no parse check catches. A PDF draws code
@@ -1667,6 +1795,7 @@ def repair_fffd(final: list[dict[str, Any]], lines_at: LinesAt) -> dict[str, int
 MD_ESCAPE = re.compile(r"(?<!\\)\\([$*~_`#@%&!\[\]<>|-])")
 LEGEND = re.compile(r"\s*#[A-Z]\s+\S")  # an annotation legend line under a listing: '#A Tier 1'
 MIN_EQUAL_GLYPHS = 16  # a digits-only subset (page numbers) has equal widths too: not a code font
+MAX_WIDE_SHARE = 0.2  # of the drawn characters: comments in a CJK language, not CJK prose
 
 PoolEntry = tuple[str, int, bool]  # (match key, leading width, leading tab)
 
@@ -1697,16 +1826,68 @@ def equal_widths(widths: Sequence[float]) -> bool:
     return len(used) >= MIN_EQUAL_GLYPHS and max(used) - min(used) <= max(used) * 0.005
 
 
-def _equal_width_fonts(doc: Any, page: Any, say: Callable[[str], None]) -> set[str]:
-    """Span font names, as PyMuPDF gives them, of the page's simple fonts with equal widths.
-    PyMuPDF names a font with no /BaseFont 'Type3 (<xref> 0 R)', and a named font without its
-    subset prefix. A font that cannot be read is said and skipped: the name check still works."""
-    names: set[str] = set()
+def drawn_equal_fonts(raw: dict[str, Any]) -> dict[str, dict[float, float]]:
+    """The fonts whose ASCII glyphs on the page have one advance: span font name -> font size -> the
+    width of a column in pt. The column is the median distance from one ASCII glyph to the next, so
+    it holds the character spacing, which the box of a glyph does not. `raw` is the page as `rawdict` gives it. The /Widths of a font can hold a filler width
+    for each code that the font does not use, and a double-width glyph such as a callout, so a
+    monospace font can look proportional there. A Type0 font has no /Widths. The drawn glyphs show
+    the real advance.
+
+    Each character must have that advance at least once. It can also be drawn at another one: inline
+    code in a justified paragraph can be narrower. A font with much double-width text is not a code
+    font: a CJK body font gives each Latin letter one advance too. Only horizontal lines count: in a
+    turned line, the box of a glyph is not its advance."""
+    drawn: dict[str, list[tuple[str, float]]] = {}
+    steps: dict[str, dict[float, list[float]]] = {}
+    wide: Counter[str] = Counter()
+    for blk in raw["blocks"]:
+        for ln in blk.get("lines", []):
+            if tuple(round(v, 3) for v in ln.get("dir", (1, 0))) != (1, 0):
+                continue
+            for s in ln["spans"]:
+                if s["size"] <= 0:
+                    continue
+                last: float | None = None  # the origin of the glyph before, when it is ASCII
+                for c in s["chars"]:
+                    x, last = last, None
+                    if "!" <= c["c"] <= "~":
+                        last = c["origin"][0]
+                        if x is not None:
+                            sizes = steps.setdefault(s["font"], {})
+                            sizes.setdefault(round(s["size"], 1), []).append(last - x)
+                        w = (c["bbox"][2] - c["bbox"][0]) / s["size"]
+                        drawn.setdefault(s["font"], []).append((c["c"], w))
+                    elif unicodedata.east_asian_width(c["c"]) in ("W", "F"):
+                        wide[s["font"]] += 1
+    out: dict[str, dict[float, float]] = {}
+    for font, glyphs in drawn.items():
+        if wide[font] > MAX_WIDE_SHARE * (wide[font] + len(glyphs)):
+            continue
+        advance = Counter(round(w, 3) for _, w in glyphs).most_common(1)[0][0]
+        equal = {c for c, w in glyphs if abs(w - advance) <= advance * 0.005}
+        if len(equal) >= MIN_EQUAL_GLYPHS and all(c in equal for c, _ in glyphs):
+            sizes = steps.get(font, {})
+            out[font] = {size: sorted(v)[len(v) // 2] for size, v in sizes.items()}
+    return out
+
+
+def _equal_width_fonts(
+    doc: Any, page: Any, say: Callable[[str], None]
+) -> dict[str, dict[float, float]]:
+    """Span font name, as PyMuPDF gives it, of each font of the page with equal widths -> font size
+    -> the width of a column in pt. The widths are the glyphs that the page draws, or the declared
+    /Widths of a simple font (no column width: not measured). PyMuPDF names a font with no /BaseFont
+    'Type3 (<xref> 0 R)', and a named font without its subset prefix. A font that cannot be read is
+    said and skipped: the other checks still work."""
+    import pymupdf
+
+    found: dict[str, dict[float, float]] = {}
     try:
         fonts = page.get_fonts(full=True)
-    except Exception as e:  # said, never hidden: the name check still works for the page
-        say(f"text-layer indent: page fonts unreadable, name check only: {e!r}")
-        return names
+    except Exception as e:  # said, never hidden: the other checks still work for the page
+        say(f"text-layer indent: page fonts unreadable, declared widths not used: {e!r}")
+        fonts = []
     for xref, _ext, _typ, base, *_ in fonts:
         try:
             kind, val = doc.xref_get_key(xref, "Widths")
@@ -1719,8 +1900,14 @@ def _equal_width_fonts(doc: Any, page: Any, say: Callable[[str], None]) -> set[s
             say(f"text-layer indent: font {xref} widths unreadable, skipped: {e!r}")
             continue
         if equal_widths(widths):
-            names.add(base.split("+", 1)[-1] if base else f"Type3 ({xref} 0 R)")
-    return names
+            found[base.split("+", 1)[-1] if base else f"Type3 ({xref} 0 R)"] = {}
+    try:
+        # without the images: to decode them again can take longer than all the rest
+        flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+        found |= drawn_equal_fonts(page.get_text("rawdict", flags=flags))
+    except Exception as e:  # said, never hidden: the other checks still work for the page
+        say(f"text-layer indent: page glyphs unreadable, not used: {e!r}")
+    return found
 
 
 def body_margin(prose_x: Sequence[float], code_x: Sequence[float]) -> float:
@@ -1788,6 +1975,9 @@ def page_mono_lines(
                 ms = next(s for s, m in zip(spans, is_mono, strict=True) if m)
                 mx = ms.get("origin", ms["bbox"])[0]
                 adv = (ms["bbox"][2] - mx) / len(ms["text"]) if len(ms["text"]) > 1 else 0
+                if not ms["text"].isascii():
+                    # a double-width character makes the average more than one column
+                    adv = equal.get(ms["font"], {}).get(round(ms["size"], 1), adv)
                 horizontal = tuple(round(v, 3) for v in ln.get("dir", (1, 0))) == (1, 0)
                 rows.append(
                     (
@@ -2643,13 +2833,16 @@ def convert_book(
             final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2, lines_at=lines_at)
             say(f"text-layer indent: {textlayer_indent(final, doc, say)}")
             say(f"U+FFFD repair: {repair_fffd(final, lines_at)}")
+            mark_unreadable(final, doc, say)
             toc_ch = toc_chapters(doc)
         if toc_ch:
             final, toc_stats = normalize_chapters_from_toc(final, toc_ch)
             say(f"chapter normalize from ToC: {toc_stats}")
         collect_images(final, work, say)
         md = "\n\n".join(render(Block.from_dict(b)) for b in final)
-        md = scrub_watermarks(md, wm)  # embedded in captions/merged text; never in code (#151)
+        md = scrub_watermarks(
+            md, watermark_forms(wm)
+        )  # embedded in captions/merged text; never in code (#151)
         with open(f"{work}/{slug}.md", "w", encoding="utf-8") as f:
             f.write(md)
         with open(f"{work}/blocks.json", "w", encoding="utf-8") as f:

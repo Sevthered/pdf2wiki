@@ -290,6 +290,128 @@ def test_equal_widths_refuses_proportional_and_small_subsets():
     assert not cm.equal_widths([])
 
 
+def _glyph_page(text, widths, size=10.0, font="mplus1mn-regular", direction=(1.0, 0.0)):
+    """A page as `rawdict` gives it: one line of `text`, each glyph as wide as `widths` says."""
+    x, chars = 0.0, []
+    for c in text:
+        w = widths.get(c, widths[""]) * size
+        chars.append({"c": c, "origin": (x, size), "bbox": (x, 0.0, x + w, size)})
+        x += w
+    span = {"font": font, "size": size, "chars": chars}
+    line = {"dir": direction, "spans": [span]}
+    return {"blocks": [{"lines": [line]}, {"image": b""}]}
+
+
+CODE_GLYPHS = "def twice(x): return x * 2 + y[0]"
+
+
+def _plain_code_pdf(lines, state=b""):
+    """A PDF with (x, text) code lines in a font with a neutral name, 6 pt per column. As in Pro
+    Git, its /Widths has filler for the unused codes. The glyph \u00a9 is double-width.
+    `state` is a text-state operator for the code, such as `-0.6 Tc` (character spacing)."""
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 60), "The listing below shows one short function in Python.", fontsize=10)
+    for i, (x, text) in enumerate(lines):
+        page.insert_text((x, 90 + 14 * i), text, fontname="cour", fontsize=10)
+    for part in page.get_contents()[1:]:  # the first one is the prose line
+        doc.update_stream(part, doc.xref_stream(part).replace(b"BT", b"BT " + state, 1))
+    xref = next(f[0] for f in page.get_fonts(full=True) if "Cour" in f[3])
+    widths = [600] * 95 + [364] * 129
+    widths[0xA9 - 32] = 1200
+    doc.xref_set_key(xref, "BaseFont", "/ABCDEF+PlainCode")
+    doc.xref_set_key(xref, "FirstChar", "32")
+    doc.xref_set_key(xref, "LastChar", "255")
+    doc.xref_set_key(xref, "Widths", "[" + " ".join(map(str, widths)) + "]")
+    return pymupdf.open(stream=doc.tobytes(), filetype="pdf")
+
+
+def test_drawn_glyphs_detect_a_font_with_filler_widths():
+    # Pro Git (Asciidoctor PDF): /Widths of the code font has 500 for the glyphs, 364 for each
+    # unused code and 1000 for a double-width callout, so the declared widths are not equal
+    assert not cm.equal_widths([500] * 105 + [364] * 118 + [1000])
+    page = _glyph_page(CODE_GLYPHS + "\u2460", {"": 0.5, "\u2460": 1.0})
+    assert cm.drawn_equal_fonts(page) == {"mplus1mn-regular": {10.0: pytest.approx(5.0)}}
+
+
+def test_drawn_glyphs_refuse_proportional_and_short_text():
+    assert cm.drawn_equal_fonts(_glyph_page(CODE_GLYPHS, {"": 0.5, "i": 0.25})) == {}
+    assert cm.drawn_equal_fonts(_glyph_page("0123456789" * 5, {"": 0.5})) == {}  # page numbers
+    assert cm.drawn_equal_fonts({"blocks": []}) == {}
+
+
+def test_drawn_glyphs_skip_lines_that_are_not_horizontal():
+    # the box of a glyph in a turned line does not give its advance
+    page = _glyph_page(CODE_GLYPHS, {"": 0.5}, direction=(0.0, 1.0))
+    assert cm.drawn_equal_fonts(page) == {}
+
+
+def test_drawn_glyphs_refuse_cjk_prose():
+    # a CJK body font gives each Latin letter one width too, but most of its text is wide
+    prose = "使用 Kubernetes Deployment API v1.29 的容器配置说明和部署方法，以及集群的管理"
+    wide = {c: 1.0 for c in prose if ord(c) > 0x2E80}
+    assert cm.drawn_equal_fonts(_glyph_page(prose, {"": 0.5, **wide})) == {}
+
+
+def test_drawn_glyphs_accept_code_with_a_few_wide_characters():
+    text = CODE_GLYPHS * 3 + "# 説明"
+    page = _glyph_page(text, {"": 0.5, "説": 1.0, "明": 1.0})
+    assert cm.drawn_equal_fonts(page) == {"mplus1mn-regular": {10.0: pytest.approx(5.0)}}
+
+
+def test_drawn_glyphs_survive_scaled_inline_code():
+    # inline code in a justified paragraph can be drawn at 98 % width: the listing decides, in
+    # each order of the two
+    listing = _glyph_page(CODE_GLYPHS * 3, {"": 0.5})["blocks"]
+    inline = _glyph_page("twice(x)", {"": 0.49})["blocks"]
+    for blocks in (listing + inline, inline + listing):
+        assert cm.drawn_equal_fonts({"blocks": blocks}) == {
+            "mplus1mn-regular": {10.0: pytest.approx(5.0)}
+        }
+
+
+def test_wide_glyphs_do_not_change_the_indentation():
+    """Each code line ends with double-width callouts. The average width of a character in such a
+    line is more than one column, so 8 columns of indentation would become 6."""
+    code = [(0, "def twice(x):"), (4, "if x > 10:"), (8, "return x * 2 + y[0]")]
+    doc = _plain_code_pdf([(72 + n * 6, t + " " + "\u00a9" * 6) for n, t in code])
+    assert [lead for _, lead, _ in cm.page_mono_lines(doc, 0, {}, print)] == [0, 4, 8]
+
+
+@pytest.mark.parametrize("tail", ["", " " + "\u00a9" * 6])
+@pytest.mark.parametrize(("state", "column"), [(b"-0.6 Tc", 5.4), (b"90 Tz", 5.4), (b"", 6.0)])
+def test_spaced_or_narrow_code_keeps_its_indentation(state, column, tail):
+    # a column is the distance from glyph to glyph: the box of a glyph does not hold the character
+    # spacing. 12 columns of 5.4 pt, divided by 6 pt, would become 11.
+    code = [(0, "def twice(x):"), (4, "if x > 10:"), (12, "return x * 2 + y[0]")]
+    doc = _plain_code_pdf([(72 + n * column, t + tail) for n, t in code], state)
+    assert [lead for _, lead, _ in cm.page_mono_lines(doc, 0, {}, print)] == [0, 4, 12]
+
+
+def test_unreadable_font_list_still_uses_the_drawn_glyphs():
+    class Page:
+        def get_fonts(self, full):
+            raise RuntimeError("damaged resources")
+
+        def get_text(self, kind, flags):
+            return _glyph_page(CODE_GLYPHS, {"": 0.5})
+
+    said: list[str] = []
+    assert set(cm._equal_width_fonts(None, Page(), said.append)) == {"mplus1mn-regular"}
+    assert "fonts unreadable" in said[0]
+
+
+def test_filler_widths_font_gives_a_pool_from_a_real_pdf():
+    doc = _plain_code_pdf([(72, "def twice(x):"), (96, "y = x * 2 + 10"), (96, "return y")])
+    assert [(k, lead) for k, lead, _ in cm.page_mono_lines(doc, 0, {}, print)] == [
+        ("deftwice(x):", 0),
+        ("y=x*2+10", 4),
+        ("returny", 4),
+    ]
+
+
 def test_x_lead_from_real_positions():
     assert [cm.x_lead(x, 4.8, 75.4) for x in (75.4, 94.6, 113.8, 133.0)] == [0, 4, 8, 12]
     assert cm.x_lead(133.0, 0, 75.4) == 0  # no advance: no information

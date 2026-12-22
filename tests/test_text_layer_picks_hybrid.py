@@ -190,6 +190,41 @@ def test_the_length_of_spaces_that_the_pdf_draws_comes_from_the_pdf(pdf):
     assert st["code_hybrid_vouched"] == 1 and b.code_body.split("\n")[0] == pdf
 
 
+def test_a_width_that_is_only_an_average_is_not_used():
+    code_row = m.Row(100, 95, "y = 2", 1.0, 0, 72, 6)
+    mixed = m.Row(100, 110, "x = f(a) (illi)", 0.7, 0, 72, 4.8)  # 72 pt wide, a Times tail
+    cjk = m.Row(100, 110, "s = '\u65e5\u672c'", 1.0, 0, 72, 60 / 8)  # 60 pt wide
+    for a, end in ((mixed, 144), (cjk, 132)):
+        b = m.Row(200, 110, "# c", 0.0, 0, end + 48, 5)  # 48 pt: 8 columns
+        assert m.join_fragments([a, b]) == a.text + "\x1f# c"
+        assert m.join_fragments([a, b], m._char_width(code_row)) == a.text + " " * 8 + "# c"
+
+
+def test_a_gap_before_a_callout_marker_does_not_matter():
+    rows = [at(0, 110, "x = 1 / 2", 0.0), at(20, 110, "①", 0.0)]
+    assert m.settle_by_text_layer("x = 1 2", "x = 1 / 2", rows) == "x = 1 / 2"
+
+
+def test_a_line_of_zero_width_characters_does_not_cost_the_page():
+    def line(text):
+        span = {"text": text, "font": "Courier", "flags": 8}
+        return {"spans": [span], "bbox": (72, 90, 72 + 6 * len(text), 100)}
+
+    class Page:
+        rotation = 0
+        rect = type("R", (), {"width": 600, "height": 800})
+
+        def get_text(self, _):
+            return {"blocks": [{"lines": [line("x = 1"), line("\u200b")]}]}
+
+    class Doc(list):
+        page_count = 1
+
+    said = []
+    assert [r.text for r in m.page_lines(Doc([Page()]), 0, {}, said.append)] == ["x = 1"]
+    assert not said
+
+
 def test_the_gap_after_a_printed_line_number_does_not_matter():
     code_lines = ["a = 1 / 2", "b = 2", "c = 3"]
     rows = []

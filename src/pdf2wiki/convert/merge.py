@@ -1043,6 +1043,8 @@ def page_lines(
                             raw = "".join(s["text"] for s in spans).translate(INVISIBLE)
                             x0, y0, x1, y1 = ln["bbox"]
                             cx, cy = (x0 + x1) * 500 / w, (y0 + y1) * 500 / h
+                            if not raw.strip():  # only zero-width characters
+                                continue
                             adv = (x1 - x0) / len(raw)
                             rows.append(Row(cx, cy, raw.rstrip(), mono / chars, bi, x0, adv))
             except Exception as e:  # an unreadable page must not stop the book; said, not hidden
@@ -1081,15 +1083,23 @@ def _baselines(rows: list[Row], tol: float = 4) -> list[list[Row]]:
 UNKNOWN_GAP = "\x1f"  # whitespace for Python, so strip_listing_numbers removes it with the number
 
 
-def join_fragments(frags: list[Row]) -> str:
+def _char_width(r: Row) -> float:
+    """The width of one character, when each character of the row has it, else 0: a row with some
+    proportional text, or with double-width (CJK) characters, only has an average."""
+    wide = any(unicodedata.east_asian_width(c) in "WF" for c in r.text)
+    return r.adv if r.mono == 1 and not wide else 0
+
+
+def join_fragments(frags: list[Row], listing_width: float = 0) -> str:
     """One line from its fragments, with as many spaces in each gap as the page shows. A PDF can place
-    parts of a line by position and draw no spaces, as after the `...` prompt of nested code.
-    A gap with no monospace fragment beside it has no length in characters: UNKNOWN_GAP."""
+    parts of a line by position and draw no spaces, as after the `...` prompt of nested code. The
+    character width is that of a fragment beside the gap, else `listing_width`. With no width, the
+    gap has no length in characters: UNKNOWN_GAP."""
     out = frags[0].text
     for a, b in itertools.pairwise(frags):
-        adv = next((f.adv for f in (a, b) if f.mono > 0.5 and f.adv > 0), 0)
-        gap = " " * round((b.x0 - a.x0 - len(a.text) * a.adv) / adv) if adv else UNKNOWN_GAP
-        out += gap + b.text
+        width = _char_width(a) or _char_width(b) or listing_width
+        gap = b.x0 - a.x0 - len(a.text) * a.adv
+        out += (" " * round(gap / width) if width else UNKNOWN_GAP) + b.text
     return out
 
 
@@ -1961,14 +1971,16 @@ def settle_by_text_layer(pipe_body: str, hybrid_body: str, rows: list[Row]) -> s
       closing quote, a `/`, a `...` prompt), and <sup> tags. When it holds anything else, its box
       does not cover it (a listing that runs over a page break), and the swap would delete code."""
     # callouts go line by line: a circled digit on one line says nothing about `return b` on another
-    text = strip_listing_numbers("\n".join(join_fragments(f) for f in _baselines(rows)))
-    if UNKNOWN_GAP in text:
-        return None
+    widths = sorted(w for r in rows if (w := _char_width(Row(*r))))
+    width = widths[len(widths) // 2] if widths else 0
+    text = strip_listing_numbers("\n".join(join_fragments(f, width) for f in _baselines(rows)))
     want = [
         t
         for ln in text.split("\n")
         if (t := strip_callouts(ln.translate(INVISIBLE).translate(SPACES)).strip())
     ]
+    if any(UNKNOWN_GAP in ln for ln in want):  # after the numbers and callouts, whose gaps go too
+        return None
     out = hybrid_body.split("\n")
     idx = _code_line_numbers(out)
     if not want or len(want) != len(idx):

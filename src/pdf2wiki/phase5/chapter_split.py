@@ -29,9 +29,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..bookmeta import BookMeta, PageRange, chapter_page_ranges
-from . import fences
+from . import fences, heading_repair
 
 H1 = re.compile(r"^# (.+)$")
+PART = re.compile(r"part\b", re.I)
 # The title of an appendix that the converter set one level down. `bookmeta` reads the same rule to
 # find the page of each boundary, so the two can never disagree on what a boundary is.
 APPENDIX_TITLE = re.compile(r"Appendix [A-Z]\..+")
@@ -217,6 +218,30 @@ def plan(
             )
         )
     return files, bounds
+
+
+def suspects(files: list[PlannedFile]) -> list[str]:
+    """One line for each planned chapter that does not look like a chapter (#180): the title is only
+    a number, there is no text, or an earlier chapter has the same title. `heading_repair` changes
+    only what is certain, so the operator must see the rest before the files go to a vault."""
+    out: list[str] = []
+    seen: dict[str, str] = {}
+    for f in files:
+        if f.order == 0:
+            continue
+        name = os.path.basename(f.path)
+        body = f.content.split("---\n", 2)[2].split("\n")
+        if not f.title:
+            out.append(f"{name}: no title")
+        elif heading_repair.is_number(f.title):
+            out.append(f"{name}: the title is only a number")
+        if f.title in seen:
+            out.append(f"{name}: the same title as {seen[f.title]}")
+        seen.setdefault(f.title, name)
+        # a part page is a heading and nothing more, and that is correct
+        if not PART.match(f.title) and all(not ln.strip() or ln.startswith("#") for ln in body):
+            out.append(f"{name}: no text")
+    return out
 
 
 _CHAPTER_NAME = re.compile(r"\d{2,}-.+\.md")

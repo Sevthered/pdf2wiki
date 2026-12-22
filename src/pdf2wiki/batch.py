@@ -31,7 +31,7 @@ import tomllib
 from typing import Any
 
 from .executor import LocalExecutor, SSHExecutor
-from .phase5 import chapter_split, residue_lines, run_chain, xref
+from .phase5 import chapter_split, residue_lines, run_chain, split_lines, xref
 from .plaintext import CONTROL
 from .slug import InvalidSlugError, check_slug
 
@@ -276,7 +276,7 @@ def run_batch(
         # and this book was re-converted anyway. Reporting must never decide the fate of a book
         # that converted. `batch` isolates failures per book, and a print is not a book.
         try:
-            for line in residue_lines(report):
+            for line in residue_lines(report) + split_lines(report):
                 print(f"  {slug}: {line}")
             if report["book_index"]["error"]:
                 print(f"  {slug}: ⚠ index page not written ({report['book_index']['error']})")

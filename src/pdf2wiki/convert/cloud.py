@@ -278,6 +278,8 @@ def _fetch(method: str, url: str, what: str, *, limit: int, **kw: Any) -> tuple[
 
     - A redirect is refused. Its target can be `http://` or an internal address, and `requests`
       would send the PDF there again. The API and the presigned URLs need no redirect.
+    - No password of `~/.netrc` is sent. `requests` adds one for a host that has an entry, and the
+      server chooses the host. It would also replace the API token.
     - The body of a 200 answer has at most `limit` bytes. Of any other body, only the start is read,
       and a problem there never hides the status.
     - Every failure is a CloudError whose text holds no URL query. `from None` keeps the original
@@ -289,7 +291,14 @@ def _fetch(method: str, url: str, what: str, *, limit: int, **kw: Any) -> tuple[
             # allow_redirects=False is not enough: requests still parses the target, and reads the
             # whole body of the redirect into the memory
             session.get_redirect_target = lambda resp: None
-            r = session.request(method, url, stream=True, allow_redirects=False, **kw)
+            r = session.request(
+                method,
+                url,
+                stream=True,
+                allow_redirects=False,
+                auth=lambda request: request,  # adds nothing, but stops the look at `~/.netrc`
+                **kw,
+            )
             if 300 <= r.status_code < 400:
                 target = _origin_of(r.headers.get("Location") or "")
                 r.close()
@@ -734,7 +743,7 @@ def convert_book_cloud(
                 md_text = f.read()
         except (IsADirectoryError, UnicodeDecodeError) as e:
             raise CloudError(
-                f"cannot read {md_member} as UTF-8 text. {_REDO.format(pass_dir)}"
+                f"cannot read {_member(md_member, pass_dir)} as UTF-8 text. {_REDO.format(pass_dir)}"
             ) from e
         os.makedirs(work, exist_ok=True)
         with open(os.path.join(work, f"{slug}.md"), "w", encoding="utf-8") as f:
@@ -757,6 +766,11 @@ def convert_book_cloud(
 
 # The pass is cached before its files are read, so a second run would stop at the same file.
 _REDO = "Delete the folder {} to run the pass again."
+
+
+def _member(path: str, pass_dir: str) -> str:
+    """The name of a file of the result ZIP for a message. The server chose it."""
+    return _plain(os.path.relpath(path, pass_dir))
 
 
 def _load_cloud_content_list(pass_dir: str) -> list[dict[str, Any]]:
@@ -790,7 +804,7 @@ def _load_cloud_content_list(pass_dir: str) -> list[dict[str, Any]]:
         RecursionError,
     ) as e:
         raise CloudError(
-            f"{cl[0]} is not a list of blocks ({type(e).__name__}). {_REDO.format(pass_dir)}"
+            f"{_member(cl[0], pass_dir)} is not a list of blocks ({type(e).__name__}). {_REDO.format(pass_dir)}"
         ) from e
     return blocks
 

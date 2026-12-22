@@ -17,11 +17,12 @@ from __future__ import annotations
 
 import difflib
 import os
-import re
 import shutil
 import tomllib
 from dataclasses import dataclass, field, fields
 from typing import Any
+
+from .plaintext import CONTROL
 
 USER_CONFIG = "~/.config/pdf2wiki/config.toml"
 PROJECT_CONFIG = "pdf2wiki.toml"  # relative: the file of the current directory
@@ -252,15 +253,10 @@ def _shown(name: str, size: int = 60) -> str:
     return text if len(text) <= size else text[: size - 3] + "..."
 
 
-# Control characters, line separators and the characters that change the direction of the text. Not
-# every character that is not printable: the name of a folder can hold a no-break space.
-_CONTROL = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]")
-
-
 def _text_problem(value: Any, untrusted: bool) -> str:
     """Why a text value, or a text in a list, cannot be used. Commands print these values."""
     for text in value if isinstance(value, list) else [value]:
-        if isinstance(text, str) and _CONTROL.search(text):
+        if isinstance(text, str) and CONTROL.search(text):
             return "text without a control character"
         if isinstance(text, str) and untrusted and len(text) > 100:
             return "text of 100 characters at most"

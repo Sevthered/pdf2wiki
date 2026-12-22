@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shlex
 import subprocess
 import sys
 from typing import Any
 
+from .plaintext import plain_lines
 from .slug import check_slug
 
 # Seconds for each optional sidecar pull (blocks.json, book.json). A few MB at most.
@@ -124,9 +126,12 @@ class SSHExecutor:
         ]
 
     def _run(self, cmd: list[str], timeout: int | None = None) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(  # noqa: S603 - list-form argv, no shell; ssh/scp args are shlex-quoted internally
-            cmd, capture_output=True, text=True, timeout=timeout
+        r = subprocess.run(  # noqa: S603 - list-form argv, no shell; ssh/scp args are shlex-quoted internally
+            cmd, capture_output=True, text=True, errors="replace", timeout=timeout
         )
+        # the remote host chose this text, and a command prints it
+        r.stdout, r.stderr = plain_lines(r.stdout or ""), plain_lines(r.stderr or "")
+        return r
 
     def check(self) -> None:
         """Verify SSH connectivity ONCE before a batch. Without this, a dead connection makes
@@ -196,8 +201,14 @@ class SSHExecutor:
             timeout=t,
         )
         # a book with zero figures legitimately has no images dir — only the md is mandatory
-        if r2.returncode != 0 and "No such file" not in (r2.stderr or ""):
-            return False
+        if r2.returncode != 0:
+            why = [ln.strip() for ln in (r2.stderr or "").splitlines() if ln.strip()]
+            # one image that is missing is another error than a book with no images folder
+            lost = [ln for ln in why if "No such file" not in ln or re.search(r"images/[^/\s]", ln)]
+            if lost or not why:
+                reason = lost[0] if lost else f"scp exit {r2.returncode}"
+                print(f"  {slug}: images not fetched ({reason})", file=sys.stderr)
+                return False
         # The sidecars feed phase5 the book metadata (book.json) and the chapter page ranges
         # (blocks.json). Both are optional: a converter older than book.json, or a single-pass
         # cloud book with no blocks.json, still has a complete Markdown. A failed pull leaves no

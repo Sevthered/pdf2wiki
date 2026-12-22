@@ -34,6 +34,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .config import USER_CONFIG
+from .plaintext import plain_lines
 
 OK, WARN, FAIL, SKIP = "ok", "warn", "fail", "skip"
 
@@ -61,13 +62,14 @@ def _run(
     here, so tests patch one function."""
     try:
         r = subprocess.run(  # noqa: S603 - list-form argv, no shell
-            cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd
+            cmd, capture_output=True, text=True, errors="replace", timeout=timeout, env=env, cwd=cwd
         )
     except subprocess.TimeoutExpired:
         return -1, "", f"timed out after {timeout}s"
     except OSError as e:
         return -1, "", str(e)
-    return r.returncode, r.stdout, r.stderr
+    # the text can come from a remote host, and doctor prints it
+    return r.returncode, plain_lines(r.stdout or ""), plain_lines(r.stderr or "")
 
 
 def _first_line(text: str) -> str:

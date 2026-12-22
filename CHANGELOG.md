@@ -69,6 +69,14 @@ All notable changes to this project are documented here. The format is based on
 - **A config file cannot control the terminal.** pdf2wiki printed the name of an unknown key as it was. A
   project file could thus clear the screen or write a line that looks like a message of pdf2wiki. Now
   such a character is escaped, and no text value in a config file can hold a control character.
+- **The cloud conversion sends no password of `~/.netrc`.** The server chooses the host of the upload and the
+  download. When `~/.netrc` had an entry for that host, pdf2wiki sent the user name and the password to it.
+  An entry for the API host replaced the token.
+- **Text from outside cannot control the terminal.** A command printed the text of a book, of a server or of a
+  remote host as it was, for example a chapter title or a remote log. Now each command escapes the control
+  characters in all that it prints. A `pdf` in a books file that is not a usable path is refused.
+- **A lost image fails a remote book.** When one image was missing on the remote host, `batch --remote`
+  accepted the book with no message. Now the book fails, and the message names the image.
 
 ### Fixed
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at

@@ -22,6 +22,7 @@ from typing import Any, TextIO, cast
 from . import __version__
 from .config import LINK_STYLES, Config, ConfigError, load_config_report
 from .executor import InvalidHostError
+from .plaintext import plain_lines
 from .slug import InvalidSlugError, check_slug
 from .stop import Stopped, die_by
 
@@ -53,7 +54,8 @@ class _StdoutSurvivesItsReader:
     def write(self, s: str) -> int:
         if not self.lost:
             try:
-                return self.inner.write(s)
+                self.inner.write(plain_lines(s))  # as _PlainStderr
+                return len(s)
             except BrokenPipeError:
                 self._lose()
         return len(s)
@@ -93,6 +95,22 @@ def _without_url(arg: str) -> str:
         return arg
     option, equals, _ = arg.partition("=")
     return f"{option}=<url>" if equals and option.startswith("--") else "<url>"
+
+
+class _PlainStderr:
+    """A stderr that escapes control characters. A command prints text of a book, of a server and of
+    a remote host, and such text must not clear the terminal or hide a message. One place for all
+    prints, as for stdout above."""
+
+    def __init__(self, inner: TextIO) -> None:
+        self.inner = inner
+
+    def write(self, s: str) -> int:
+        self.inner.write(plain_lines(s))
+        return len(s)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
 
 
 def _cmd_convert(a: argparse.Namespace, cfg: Any) -> int:
@@ -676,9 +694,10 @@ def _main(argv: list[str] | None) -> int:
         cfg = report.config
         for w in report.warnings:  # an unknown key or section: the run goes on (#152)
             print(f"warning: {w.path}: {w.message}", file=sys.stderr)
-    original = sys.stdout
+    original, original_err = sys.stdout, sys.stderr
     guard = _StdoutSurvivesItsReader(original)
     sys.stdout = cast(TextIO, guard)
+    sys.stderr = cast(TextIO, _PlainStderr(original_err))
     try:
         try:
             exit_code: int = a.fn(a, cfg)  # each _cmd_* returns an int exit code
@@ -695,7 +714,7 @@ def _main(argv: list[str] | None) -> int:
         # "Exception ignored ... BrokenPipeError", and the guard never fired. Drain it here,
         # while the guard can still catch the error and redirect the descriptor.
         guard.flush()
-        sys.stdout = original
+        sys.stdout, sys.stderr = original, original_err
     return exit_code
 
 

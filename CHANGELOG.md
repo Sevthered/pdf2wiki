@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- **The sign-off check has no exemption for bots.** It did not check a commit whose author email holds
+  `[bot]`, but anyone can set such an email. Dependabot signs off its commits, so the exemption is gone. The
+  check now also fails when it cannot read the list of commits.
+
 ### Fixed
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at
   level 1 and the chapters are at level 2. `convert` used only the level-1 bookmarks, so each Part

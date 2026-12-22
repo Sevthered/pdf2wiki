@@ -87,6 +87,14 @@ class _StdoutSurvivesItsReader:
         return getattr(self.inner, name)
 
 
+def _without_url(arg: str) -> str:
+    """An argument for an error message, with `<url>` in place of a URL."""
+    if "://" not in arg and "@" not in arg:
+        return arg
+    option, equals, _ = arg.partition("=")
+    return f"{option}=<url>" if equals and option.startswith("--") else "<url>"
+
+
 def _cmd_convert(a: argparse.Namespace, cfg: Any) -> int:
     from .executor import LocalExecutor, SSHExecutor
 
@@ -652,7 +660,9 @@ def _main(argv: list[str] | None) -> int:
     p.add_argument("--json", action="store_true", help="print the checks as JSON")
     p.set_defaults(fn=_cmd_doctor)
 
-    a = ap.parse_args(argv)
+    a, unknown = ap.parse_known_args(argv)
+    if unknown:  # as parse_args, but a URL can hold a password, and stderr can go to a log
+        ap.error("unrecognized arguments: " + " ".join(map(_without_url, unknown)))
     if a.cmd in ("doctor", "compare"):
         # unused: _cmd_doctor loads leniently itself, and compare only reads two folders, so a
         # bad config file cannot stop either

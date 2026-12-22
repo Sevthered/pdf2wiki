@@ -43,6 +43,12 @@ All notable changes to this project are documented here. The format is based on
   `Connection refused`. A password in `base_url`, and a token or a signature that the server
   quotes in its answer, do not reach the log either. For a refused upload, the message has the error
   code of the storage, such as `SignatureDoesNotMatch`, and not its full text.
+- **A password in the URL of the hybrid server does not reach the log.** `convert` printed the full
+  `--hybrid-server-url` in three messages, and `doctor` printed it when the URL was not valid. Now a
+  message shows only the scheme, the host and the port. The error for an unknown command-line option
+  does not repeat a URL. MinerU still gets the full URL as an argument,
+  so other users of the same computer can see it while the pass runs. See
+  [offload the hybrid pass](docs/how-to/offload-hybrid-to-a-server.md#security-no-auth).
 
 ### Fixed
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at

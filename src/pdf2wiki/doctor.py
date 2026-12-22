@@ -558,38 +558,40 @@ def check_disk(cfg: Any) -> Check:
 
 
 def check_hybrid_server(url: str) -> Check:
+    from .convert.merge import _server_origin
+
+    def check(status: str, detail: str, fix: str = "") -> Check:
+        return Check("hybrid server", "tcp", status, detail, fix)
+
+    # The messages leave the URL out: it can hold a password.
     u = urlparse(url)
     host = u.hostname
     if not host:
-        return Check(
-            "hybrid server",
-            "tcp",
+        return check(
             FAIL,
-            f"cannot read a host from {url!r}",
-            "set --hybrid-server-url to http://HOST:PORT",
+            "cannot read a host from the URL of the hybrid server",
+            "set [mineru].hybrid_server_url to http://HOST:PORT",
         )
     try:
         port = u.port or (443 if u.scheme == "https" else 80)
     except ValueError:
-        return Check(
-            "hybrid server",
-            "tcp",
+        return check(
             FAIL,
-            f"invalid port in {url!r}",
+            "the URL of the hybrid server has an invalid port",
             "fix the port in [mineru].hybrid_server_url",
         )
+    # without an origin, the "host" can be a part of a password that is not escaped
+    shown = f"{host}:{port}" if _server_origin(url) else "the hybrid server"
     try:
         with socket.create_connection((host, port), timeout=5):
             pass
     except OSError as e:
-        return Check(
-            "hybrid server",
-            "tcp",
+        return check(
             FAIL,
-            f"cannot connect to {host}:{port}: {e}",
+            f"cannot connect to {shown}: {e}",
             "start the MinerU server, or check the address and the network",
         )
-    return Check("hybrid server", "tcp", OK, f"{host}:{port} accepts connections")
+    return check(OK, f"{shown} accepts connections")
 
 
 # ---------- remote ----------

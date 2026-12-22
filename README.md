@@ -10,16 +10,64 @@
 [![OpenSSF Baseline](https://www.bestpractices.dev/projects/13768/baseline)](https://www.bestpractices.dev/projects/13768)
 
 Convert heavily technical books (native-text PDFs) into clean, chapter-split, **LLM-ready Markdown**.
-Code stays byte-perfect, tables stay intact, and diagrams are transcribed to Mermaid. The output suits
-an Obsidian vault or any Markdown-native knowledge base.
+Code is checked against the PDF's own text, tables keep their grids, and diagrams are transcribed to
+Mermaid. The output suits an Obsidian vault or any Markdown-native knowledge base.
 
 Built on [MinerU](https://github.com/opendatalab/MinerU) with a **dual-pass strategy**. A pipeline pass
-(`-m txt`) takes byte-perfect code and text from the PDF's embedded text layer. A hybrid/VLM pass
+(`-m txt`) takes the code and text from the PDF's embedded text layer. A hybrid/VLM pass
 (`--effort high`) reconstructs table grids and transcribes diagrams to Mermaid. A base-driven merge then
-grafts the good parts together, and token-verifies the code so that a VLM which hallucinates never
-corrupts a listing. A post-processing chain cleans the result and splits it into per-chapter files.
+grafts the good parts together. Where the code of the two passes differs, the text layer of the PDF
+decides. A post-processing chain cleans the result and splits it into per-chapter files.
 
 Why two backends instead of one: [why a dual-backend pipeline](docs/explanation/why-dual-backend.md).
+
+## What it catches
+
+Each MinerU pass makes its own mistakes in code, and the result can still look correct. The vision pass
+changes characters. The pipeline pass loses indentation, and some characters too. pdf2wiki compares the
+two, and uses the text of the PDF to decide when they disagree.
+
+This is one block of the [Python tutorial](https://docs.python.org/3.14/archives/python-3.14-docs-pdf-a4.zip)
+(PDF page 101):
+
+```text
+for i in range(3):  # show the first 3 file headers
+    start += 14
+    fields = struct.unpack('<IIIHH', data[start:start+16])
+```
+
+| Output | What is wrong |
+|---|---|
+| MinerU 3.4.2, pipeline pass | all indentation is lost |
+| MinerU 3.4.2, hybrid pass | `'<IIIHH'` became `'<IIIIHH'`, and the comment is gone |
+| pdf2wiki | nothing |
+
+**On the whole tutorial,** these are the code blocks with the same characters and the same indentation as the
+page. The table has the 376 blocks that all three outputs have:
+
+| Output | Correct blocks |
+|---|---|
+| MinerU 3.4.2, pipeline pass | 141 (38%) |
+| MinerU 3.4.2, hybrid pass | 306 (81%) |
+| pdf2wiki | 330 (88%) |
+
+Other real errors of the vision pass, from programming books: `cstdint` became `cstdlib`,
+`getElementsByClassName` became `getElementsByTagName`, and `FetchContent_Declare` became
+`FetchContent_Declate`. pdf2wiki kept the correct word in each of them.
+
+**What can still be wrong:**
+
+- **Some code.** When the PDF does not settle a difference, pdf2wiki keeps the pipeline version and puts a
+  [`code-verify` comment](docs/reference/output-layout.md#code-verify-markers) above the block. Look at
+  these blocks first.
+- **Some indentation.** A listing that continues on the next page can lose its outer level.
+- **Tables and equations** from the vision pass are not checked against the PDF text
+  ([#155](https://github.com/Sevthered/pdf2wiki/issues/155)).
+- **A PDF with a bad text layer.** Some PDFs lose characters such as `_` in their own text.
+- **Scanned books** have no text layer, so pdf2wiki does not support them.
+
+Did a page of your book come out wrong? [Report the page](https://github.com/Sevthered/pdf2wiki/issues/new?template=conversion_report.yml).
+The book title, the page number and a few lines are enough.
 
 ## Requirements
 
@@ -97,8 +145,10 @@ Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for setup a
 [GOVERNANCE.md](GOVERNANCE.md) for how the project is run and who maintains it, and the
 [Code of Conduct](CODE_OF_CONDUCT.md). Where the project is headed: the [roadmap](ROADMAP.md).
 
-**Reporting bugs.** Found a defect or have a feature request? Open a
-[GitHub issue](https://github.com/Sevthered/pdf2wiki/issues) — the bug-report template prompts for the
+**Reporting bugs.** Is the text of a converted book wrong? Use the
+[conversion report](https://github.com/Sevthered/pdf2wiki/issues/new?template=conversion_report.yml).
+For a crash, another defect or a feature request, open a
+[GitHub issue](https://github.com/Sevthered/pdf2wiki/issues). The bug-report template asks for the
 version, environment, steps to reproduce, and expected vs actual behavior. **Security** issues must be
 reported privately per [SECURITY.md](SECURITY.md), never as a public issue.
 

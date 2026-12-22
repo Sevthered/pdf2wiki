@@ -100,7 +100,8 @@ maintainer's own changes. Reviews are conducted on GitHub against the checklist 
 
 - **CI is green.** The full test suite passes on Python 3.11–3.13, and `ruff check`, `ruff format
   --check`, `mypy --strict`, and `reuse lint` all pass (enforced as required status checks).
-- **Sign-off present.** Every non-bot commit carries a DCO `Signed-off-by` trailer (checked in CI).
+- **Sign-off present.** Every commit carries a DCO `Signed-off-by` trailer, also a commit of a bot (checked
+  in CI). Merge commits are the only exception.
 - **Tests accompany behavior changes.** New or changed behavior adds or updates tests, and coverage
   must not regress.
 - **Docs are updated in the same change** as the code they describe (docs-as-code).

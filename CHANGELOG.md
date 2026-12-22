@@ -60,6 +60,9 @@ All notable changes to this project are documented here. The format is based on
   (CVE-2023-32681, CVE-2024-35195, CVE-2024-47081, CVE-2026-25645).
 - The Codecov token is in its own CI job, which runs no test and no dependency. No checkout in a workflow
   keeps its GitHub token.
+- **The sign-off check has no exemption for bots.** It did not check a commit whose author email holds
+  `[bot]`, but anyone can set such an email. Dependabot signs off its commits, so the exemption is gone. The
+  check now also fails when it cannot read the list of commits.
 
 ### Fixed
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at

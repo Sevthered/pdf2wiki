@@ -117,6 +117,8 @@ has been exercised at full-book batch scale yet, so prefer local mode for large 
 
 ## License
 
-AGPL-3.0-or-later for the converter. This tool drives the MinerU CLI (AGPL-3.0) as an external process.
+AGPL-3.0-or-later for the converter. This tool drives the MinerU CLI as an external process. MinerU is
+not part of pdf2wiki and has its own license, the [MinerU Open Source License](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md):
+Apache-2.0 with additional terms.
 The bundled `plugin/` (the `llm-wiki` Claude Code plugin) is **MIT**-licensed.
 See [`plugin/LICENSE`](plugin/LICENSE).

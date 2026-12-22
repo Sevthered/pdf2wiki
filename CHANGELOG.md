@@ -71,6 +71,10 @@ All notable changes to this project are documented here. The format is based on
   such a character is escaped, and no text value in a config file can hold a control character.
 
 ### Fixed
+- **The single cloud pass checks for lost pages.** `--mineru-cloud` with `pipeline`, `vlm` or `MinerU-HTML`
+  wrote the result of the cloud with no check. A page that the cloud dropped was lost with no message. Now the
+  conversion stops, writes no book and names the pages, as `--cloud-model merge` and the local conversion do.
+  **A conversion that ended with a lost page before can now fail.** The result stays in the cache folder.
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at
   level 1 and the chapters are at level 2. `convert` used only the level-1 bookmarks, so each Part
   became one chapter file. Now a level-1 bookmark that is not chapter-like, with two or more

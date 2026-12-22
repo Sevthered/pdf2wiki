@@ -682,6 +682,7 @@ def convert_book_cloud(
     Raises InvalidSlugError, before any work, for a slug that is not one safe folder name.
     """
     from ..config import load_config
+    from .merge import CoverageError
 
     check_slug(slug, "slug")  # before the upload, and before any folder is made under out_root
     cfg = cfg or load_config()
@@ -736,6 +737,16 @@ def convert_book_cloud(
             raise CloudError(
                 f"cannot read {md_member} as UTF-8 text. {_REDO.format(pass_dir)}"
             ) from e
+        # the same coverage gate as the other modes: no page with real text may be lost. It runs before
+        # the write, because a short book on the disk looks complete to every later step.
+        if _content_lists(pass_dir):
+            blocks = _load_cloud_content_list(pass_dir)
+            _check_coverage(pdf_path, pages, blocks, pass_dir, say)
+        else:
+            say(
+                "⚠ WARNING: the result has no *_content_list.json, so pdf2wiki cannot check it for a "
+                "lost page"
+            )
         os.makedirs(work, exist_ok=True)
         with open(os.path.join(work, f"{slug}.md"), "w", encoding="utf-8") as f:
             f.write(md_text)
@@ -750,7 +761,7 @@ def convert_book_cloud(
         bookmeta.write_for_pdf(pdf_path, work, say)
         say(f"wrote {work}/{slug}.md ({len(md_text)} chars), {n_img} images")
         return True, "\n".join(lines)
-    except CloudError as e:
+    except (CloudError, CoverageError) as e:
         say(f"FAILED (mineru.net Cloud): {e}")
         return False, "\n".join(lines)
 
@@ -759,15 +770,43 @@ def convert_book_cloud(
 _REDO = "Delete the folder {} to run the pass again."
 
 
+def _content_lists(pass_dir: str) -> list[str]:
+    """The block lists of a cloud pass."""
+    found = glob.glob(f"{pass_dir}/*_content_list.json")
+    found += glob.glob(f"{pass_dir}/*/*_content_list.json")
+    return [p for p in found if not p.endswith("_content_list_v2.json")]
+
+
+def _check_coverage(
+    pdf_path: str,
+    pages: int,
+    blocks: list[dict[str, Any]],
+    pass_dir: str,
+    say: Callable[[str], None],
+) -> None:
+    """Raise CoverageError when a page with real text produced no block (#150)."""
+    from .merge import CoverageError, coverage_gaps
+
+    try:
+        gaps = coverage_gaps(pdf_path, 0, pages - 1, blocks)
+    except Exception as e:  # moved or changed since the upload: the pass is good
+        raise CloudError(f"cannot open PDF '{pdf_path}' again: {_plain(e)}") from e
+    covered = len({b["abs_page"] for b in blocks})
+    say(f"coverage: {covered}/{pages} pages produced blocks; text-bearing gaps={len(gaps)}")
+    if gaps:
+        raise CoverageError(
+            f"FAILED coverage: {len(gaps)} text-bearing page(s) produced no blocks: {gaps} "
+            "(the first page is 0). The cloud dropped them, so no book was written. The unchecked "
+            f"result is in {pass_dir}. A new run uses it again: delete that folder to send the PDF again."
+        )
+
+
 def _load_cloud_content_list(pass_dir: str) -> list[dict[str, Any]]:
     """Load a cloud pass's `*_content_list.json` and adapt it to what merge() consumes:
     inject `abs_page` (cloud page_idx is already whole-doc absolute — no per-chunk offset) and
     `_imgdir` (this pass's extraction dir, for collect_images). Returns the block list.
     Raises CloudError for a file that is not a JSON list of blocks."""
-    cl = glob.glob(f"{pass_dir}/*_content_list.json") + glob.glob(
-        f"{pass_dir}/*/*_content_list.json"
-    )
-    cl = [p for p in cl if not p.endswith("_content_list_v2.json")]
+    cl = _content_lists(pass_dir)
     if not cl:
         raise CloudError(f"no *_content_list.json under {pass_dir}")
     imgdir = os.path.dirname(cl[0])
@@ -812,7 +851,6 @@ def convert_book_cloud_merge(
     from .merge import (
         CoverageError,
         collect_images,
-        coverage_gaps,
         detect_watermarks,
         merge,
         normalize_chapters_from_toc,
@@ -853,14 +891,7 @@ def convert_book_cloud_merge(
 
         # the same coverage gate as the local merge (#150): no page with real text may be lost.
         # It needs the pipeline pass only, so it runs before the paid vlm pass, as on the local path
-        gaps = coverage_gaps(pdf_path, 0, pages - 1, base)
-        covered = len({b.get("abs_page") for b in base})
-        say(f"coverage: {covered}/{pages} pages produced blocks; text-bearing gaps={len(gaps)}")
-        if gaps:
-            raise CoverageError(
-                f"FAILED coverage: {len(gaps)} text-bearing page(s) produced no blocks: {gaps} — "
-                "the cloud pipeline pass dropped them; investigate before trusting output."
-            )
+        _check_coverage(pdf_path, pages, base, base_dir, say)
 
         hyb_dir = _run_cloud_pass(
             pdf_path, "vlm", token, cfg, os.path.join(work, "_cloud_vlm"), say, timeout=timeout

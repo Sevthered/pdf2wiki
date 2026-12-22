@@ -13,7 +13,8 @@ merge and post-processing. It does not host, serve, or query the output — it p
 **Actors and externals:**
 
 - **Operator** — a developer running `pdf2wiki` at a terminal.
-- **MinerU** — the external extraction engine (AGPL), driven as a subprocess; needs an NVIDIA GPU.
+- **MinerU** — the external extraction engine, driven as a subprocess; needs an NVIDIA GPU. It has its
+  own license: [Apache-2.0 with additional terms](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md).
 - **Source PDFs** — the input files.
 - **Markdown knowledge base** — the destination (e.g. an Obsidian vault); pdf2wiki writes files into it
   but does not manage it.

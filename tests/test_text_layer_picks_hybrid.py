@@ -150,22 +150,37 @@ def test_the_code_has_the_characters_of_the_pdf_not_of_the_vlm(pdf, vlm):
     assert b.code_body == f"```sh\n{pdf}\n\n  {LOST[0]}\n```"  # fence, blank line, indentation
 
 
-def test_nested_code_after_a_prompt_keeps_its_indentation():
-    """The PDF places the code after `...` by position: the text layer has fragments, no spaces."""
-    rows = [
-        (200, 110, ">>> for x in a:", 1.0, 0),
-        (110, 125, "...", 1.0, 0),
-        (300, 125, "if x:", 1.0, 0),
-    ]
-    rows += [(110, 140, "...", 1.0, 0), (320, 140, "print(x, 'a b')", 1.0, 0)]
-    hybrid = ">>> for x in a:\n...     if x:\n...         print(x, 'a b')"
-    final, st = m.merge(
-        [code(">>> for x in a:\nif x:\nprint(x, 'a b')")],
-        [code(hybrid)],
-        set(),
-        lines_at=lambda p, bb: rows,
-    )
-    assert st["code_hybrid_vouched"] == 1 and final[0]["code_body"] == hybrid
+def at(col, y, text, mono=1.0):
+    """A fragment that the PDF places at character column `col`: 6 pt for each character."""
+    return m.Row(100 + col, y, text, mono, 0, 72 + 6 * col, 6)
+
+
+@pytest.mark.parametrize("gap", [5, 1])  # the VLM can have the nesting right or wrong
+def test_the_nesting_after_a_prompt_is_the_one_on_the_page(gap):
+    rows = [at(0, 110, ">>> for x in a:"), at(0, 125, "..."), at(8, 125, "if x:")]
+    rows += [at(0, 140, "..."), at(12, 140, "print(x, 'a b')")]
+    hybrid = f">>> for x in a:\n...{' ' * gap}if x:\n...{' ' * gap}print(x,'a b')"
+    out = m.settle_by_text_layer(">>> for x in a:\nif x:\nprint(x, 'a b')", hybrid, rows)
+    assert out == ">>> for x in a:\n...     if x:\n...         print(x, 'a b')"
+
+
+@pytest.mark.parametrize(
+    ("frags", "line"),
+    [
+        ([at(0, 110, "..."), at(3, 110, "     x = 1")], "...     x = 1"),  # drawn spaces
+        ([at(0, 110, "print('a"), at(14, 110, "b')")], "print('a      b')"),  # a gap in a string
+        ([at(0, 110, "x   =   1"), at(12, 110, "# c")], "x   =   1   # c"),
+        ([at(0, 110, "@", 0.0), at(1, 110, "dataclass")], "@dataclass"),  # a symbol of another font
+        ([at(0, 110, "a", 0.0), at(5, 110, "b", 0.0)], "a\x1fb"),  # no character width
+    ],
+)
+def test_a_gap_has_the_length_that_the_page_shows(frags, line):
+    assert m.join_fragments(frags) == line
+
+
+def test_a_gap_of_unknown_length_keeps_the_pipeline_and_the_warning():
+    rows = [at(0, 110, "...", 0.0), at(8, 110, "x = 1 / 2", 0.0)]
+    assert m.settle_by_text_layer("x = 1 2", "...     x = 1 / 2", rows) is None
 
 
 @pytest.mark.parametrize("pdf", ["s = 'a  b'", "x = 1  # don't  stop", "...     return x"])
@@ -175,10 +190,13 @@ def test_the_length_of_spaces_that_the_pdf_draws_comes_from_the_pdf(pdf):
     assert st["code_hybrid_vouched"] == 1 and b.code_body.split("\n")[0] == pdf
 
 
-def test_a_string_beside_a_gap_keeps_the_spaces_of_the_pdf():
-    rows = [(110, 110, "...", 1.0, 0), (300, 110, "x = 'a  b' / 2", 1.0, 0)]
-    out = m.settle_by_text_layer("x = 'a  b' 2", "...     x = 'a b' / 2", rows)
-    assert out == "... x = 'a  b' / 2"
+def test_the_gap_after_a_printed_line_number_does_not_matter():
+    code_lines = ["a = 1 / 2", "b = 2", "c = 3"]
+    rows = []
+    for i, t in enumerate(code_lines):
+        rows += [at(0, 110 + 15 * i, str(i + 1), 0.0), at(4, 110 + 15 * i, t, 0.0)]
+    out = m.settle_by_text_layer("a = 1 2\nb = 2\nc = 3", "\n".join(code_lines), rows)
+    assert out == "\n".join(code_lines)
 
 
 def test_an_indentation_that_only_the_vlm_gives_has_a_comment():

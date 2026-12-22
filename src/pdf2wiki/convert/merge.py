@@ -1896,19 +1896,60 @@ def textlayer_indent(
     return st
 
 
-def _line_keys(body: str) -> list[str]:
-    """The match key of each code line, without fences and blank lines."""
-    return [k for ln in strip_fence(body).split("\n") if (k := _norm_line(ln))]
+SUB_SUP = re.compile(r"</?su[bp]>")  # the pipeline pass writes a raised `_` or `*` as <sup>_</sup>
+STRING_LITERAL = re.compile(r"\"[^\"]*\"|'[^']*'")
 
 
-def text_layer_picks_hybrid(hybrid_body: str, rows: list[Row]) -> bool:
-    """The passes disagree: is the hybrid body the text of the PDF (#192)? Then the pipeline is wrong.
-    The pipeline pass can drop characters that the text layer has (a closing quote, a `/`, a `...`
-    prompt). `rows` = the text-layer lines inside the box of the PIPELINE block. The hybrid body must
-    be equal to all of them, line by line. Thus it cannot lose a line of this block, or bring a line
-    of another one, when the two passes split a listing differently."""
-    want = _line_keys(code_from_rows(rows))
-    return bool(want) and _line_keys(hybrid_body) == want
+def _exact_key(line: str) -> str:
+    """A code line with the spaces that carry no meaning removed: a space stays (as one) between two
+    word characters. Backslashes stay: in the text layer they are code, not markdown."""
+    t = line.translate(INVISIBLE).translate(SPACES).strip()
+    return re.sub(r"(?<!\w)\s+|\s+(?!\w)", "", re.sub(r"\s+", " ", t))
+
+
+def _same_line(row: str, line: str) -> bool:
+    """Is `line`, as it is or without markdown escapes, the text-layer line `row`? The spaces inside
+    a string literal must be the same too."""
+    row = row.translate(INVISIBLE).translate(SPACES)
+    return any(
+        _exact_key(row) == _exact_key(x)
+        and STRING_LITERAL.findall(row) == STRING_LITERAL.findall(x.translate(SPACES))
+        for x in (line, MD_ESCAPE.sub(r"\1", line))
+    )
+
+
+def _is_subsequence(short: str, long: str) -> bool:
+    it = iter(long)
+    return all(c in it for c in short)
+
+
+def _without_outer_fence(body: str) -> list[str]:
+    """The non-empty lines of a body, without the one fence that MinerU puts around it. A fence line
+    inside is a line of the listing (a book about Markdown)."""
+    lines = [ln for ln in body.split("\n") if ln.strip()]
+    if len(lines) > 1 and FENCE_LINE.fullmatch(lines[0]) and FENCE_LINE.fullmatch(lines[-1]):
+        lines = lines[1:-1]
+    return lines
+
+
+def text_layer_picks_hybrid(pipe_body: str, hybrid_body: str, rows: list[Row]) -> bool:
+    """The passes disagree: is the hybrid body the text of the PDF, and nothing of the pipeline body
+    is lost with it (#192)? `rows` = the text-layer lines inside the box of the PIPELINE block.
+
+    - The hybrid body must be equal to all rows, line by line. Thus it cannot lose a line of this
+      block, or bring a line of another one, when the two passes split a listing differently.
+    - The pipeline body must be those rows with characters missing, because that is its known error
+      (a closing quote, a `/`, a `...` prompt), and <sup> tags. When it holds anything else, its box does not cover
+      it (a listing that runs over a page break), and a swap would delete code."""
+    want = [ln for ln in code_from_rows(rows).split("\n") if ln.strip()]
+    got = _without_outer_fence(hybrid_body)
+    if not want or len(want) != len(got):
+        return False
+    if not all(_same_line(w, g) for w, g in zip(want, got, strict=True)):
+        return False
+    pipe = SUB_SUP.sub("", "\n".join(_without_outer_fence(pipe_body)))
+    pipe = strip_callouts(strip_listing_numbers(pipe))
+    return _is_subsequence(_norm_line(pipe), _norm_line("\n".join(want)))
 
 
 def merge(
@@ -2028,12 +2069,14 @@ def merge(
                     lines_at
                     and not tl_code
                     and b.bbox
-                    and text_layer_picks_hybrid(hy_body, lines_at(b.abs_page, b.bbox))
+                    and text_layer_picks_hybrid(
+                        pi_body, hy_clean := strip_callouts(hy_body), lines_at(b.abs_page, b.bbox)
+                    )
                 ):
-                    b.code_body = hy_body  # the PDF says that the pipeline pass is the wrong one
+                    b.code_body = hy_clean  # the PDF says that the pipeline pass is the wrong one
                     b.code_path = "hybrid_vouched"
                     b.tokens_vouched = True
-                    if indent_suspect(hy_body):
+                    if indent_suspect(hy_clean):
                         b.indent_flag = True
                         st["code_indent_flagged"] += 1
                     st["code_hybrid_vouched"] += 1

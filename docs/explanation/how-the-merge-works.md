@@ -37,16 +37,17 @@ listing numbers, captions, and markdown escapes stripped; long base64/key blobs 
   `code_indent_flagged`.
 - **tokens diverge** → one of the passes is wrong, and the **PDF text layer** decides. The VLM can invent
   characters. The pipeline pass can lose some, such as a closing quote, a `/` or a `...` prompt.
-  - The hybrid body is equal to the text layer: use the hybrid body. There is no comment, because the PDF
-    confirms the code. Counted `code_hybrid_vouched`.
+  - The hybrid body is equal to the text layer: use the hybrid body. There is no divergence comment, because
+    the PDF confirms the code. Counted `code_hybrid_vouched`.
   - In all other cases: keep the **pipeline tokens**, re-apply the hybrid indentation onto them where the
     lines align, and mark the block with a
     [`code-verify` comment](../reference/output-layout.md#code-verify-markers). Counted `code_flagged`.
 - **no hybrid match** → use the pipeline body as-is. Counted `code_pipeline_only`.
 
 The comparison uses the text-layer lines inside the box of the pipeline block. The hybrid body must be
-equal to all of them, line by line, without spaces. Thus a hybrid block that holds more or less of the
-listing than the pipeline block never replaces it, and no line is lost or repeated.
+equal to all of them, line by line. Only spaces that carry no meaning can differ. The pipeline body must
+be the same lines with characters missing. Thus a swap never loses or repeats a line, also when the two
+passes split a listing differently or a listing runs over a page break.
 
 After the merge, the converter takes the **indentation from the PDF text layer** when it can. The
 PDF draws code indentation as space glyphs, or it puts each line at its indented x position. A code

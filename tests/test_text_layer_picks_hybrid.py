@@ -108,6 +108,57 @@ def test_with_no_text_layer_nothing_changes(lines):
     assert b.code_path == "flagged" and st["code_hybrid_vouched"] == 0
 
 
+LOST = ("x = 1 / 2", "x = 1 2")  # a line of the PDF, and the same line from the pipeline pass
+
+
+def test_a_pipeline_line_outside_its_box_is_not_deleted():
+    """A listing that runs over a page break: the box holds only the part on the first page."""
+    b, st = run(LOST[1] + "\nb = 2\nc = 3", LOST[0] + "\nb = 2", [LOST[0], "b = 2"])
+    assert "c = 3" in b.code_body and b.code_path == "flagged"
+    assert st["code_hybrid_vouched"] == 0
+
+
+@pytest.mark.parametrize(
+    ("pdf", "vlm"),
+    [
+        (r"re.compile(r'\[a\]\|\-')", "re.compile(r'[a]|-')"),  # real backslashes are code
+        (r"echo \$HOME", "echo $HOME"),
+        ("s = 'a b  c'", "s = 'ab c'"),
+        ("s = 'a, b'", "s = 'a,b'"),  # spaces in a string
+        ("return x", "returnx"),
+    ],
+)
+def test_the_hybrid_must_have_the_same_backslashes_and_the_same_spaces(pdf, vlm):
+    b, st = run(f"{pdf}\n{LOST[1]}", f"{vlm}\n{LOST[0]}", [pdf, LOST[0]])
+    assert st["code_hybrid_vouched"] == 0 and "code-verify" in m.render(b)
+    ok, st = run(f"{pdf}\n{LOST[1]}", f"{pdf}\n{LOST[0]}", [pdf, LOST[0]])  # the control
+    assert st["code_hybrid_vouched"] == 1 and pdf in ok.code_body
+
+
+def test_markdown_escapes_and_free_spaces_of_the_hybrid_are_not_differences():
+    b, st = run("a_b = 1 2", "a\\_b  =  1 / 2", ["a_b = 1 / 2"])
+    assert st["code_hybrid_vouched"] == 1
+
+
+def test_a_fence_that_the_book_prints_is_a_code_line():
+    pdf = ["Text", "```python", LOST[0], "```"]
+    pipe = "\n".join(pdf).replace(*LOST)
+    _, st = run(pipe, f"```md\nText\n{LOST[0]}\n```", pdf)
+    assert st["code_hybrid_vouched"] == 0
+    _, st = run(pipe, "````md\n" + "\n".join(pdf) + "\n````", pdf)
+    assert st["code_hybrid_vouched"] == 1
+
+
+def test_callout_markers_do_not_reach_the_code():
+    b, st = run(LOST[1] + " ①", LOST[0] + " ①", [LOST[0] + " ①"])
+    assert st["code_hybrid_vouched"] == 1 and b.code_body == LOST[0]
+
+
+def test_sup_tags_of_the_pipeline_are_not_text():
+    b, st = run("case BNODE<sup>_</sup>NODE:", "case BNODE_NODE:", ["case BNODE_NODE:"])
+    assert st["code_hybrid_vouched"] == 1 and b.code_body == "case BNODE_NODE:"
+
+
 def test_a_block_with_no_box_does_not_stop_the_merge():
     pipe, hybrid = code(PIPELINE), code(HYBRID)
     del pipe["bbox"]

@@ -7,8 +7,9 @@
 > **Correction, 2026-12-22 ([#192](https://github.com/Sevthered/pdf2wiki/issues/192)).** This record takes
 > the pipeline tokens as the text of the PDF. They are not always: the pipeline pass can lose characters
 > that the text layer has. When the tokens diverge, the text layer now decides first. If the hybrid body
-> is equal to it, the hybrid body wins. In all other cases the rule below stays. In 49 books and the
-> Python tutorial, this changed 1,308 of 6,753 diverged blocks.
+> is equal to it, and the pipeline body is the same text with characters missing, the hybrid body wins.
+> In all other cases the rule below stays. In 49 books and the Python tutorial, this changed 1,198 of
+> 6,753 diverged blocks.
 
 ## Context and Problem Statement
 

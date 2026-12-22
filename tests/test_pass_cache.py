@@ -561,6 +561,8 @@ def test_a_successful_rerun_moves_its_log_over_the_old_one(tmp_path):
 
 def test_an_unparsable_server_url_records_nothing_and_never_fails():
     assert merge_mod._server_origin("http://[fd00::5:30000") == ""
+    # a password with an unescaped `/`: the text before it is not a host
+    assert merge_mod._server_origin("https://SECRET/x@gpu:30000") == ""
 
 
 def test_an_output_path_with_glob_characters_finds_its_pass(tmp_path):

@@ -9,8 +9,9 @@ pdf2wiki layers configuration from lowest to highest precedence:
 
 1. Built-in dataclass defaults (documented below).
 2. User config: `~/.config/pdf2wiki/config.toml`.
-3. Project config: `./pdf2wiki.toml` (current directory) — overrides the user config.
-4. `--config PATH` — when given, it is the *only* file read (skips 2 and 3).
+3. Project config: `./pdf2wiki.toml` (current directory) — overrides the user config, but it can set
+   [only some of the keys](#keys-that-the-project-file-can-set).
+4. `--config PATH` — when given, it is the *only* file read (skips 2 and 3). It can set every key.
 
 pdf2wiki ignores an unknown section or key, but it prints a `warning:` line that names the file, the
 section and the key. When a known name is close, the line gives it, for example `timout` (did you
@@ -19,9 +20,68 @@ mean `timeout`?). `doctor` shows the same warning.
 A missing file in the search paths (2 and 3) is skipped. A `--config`
 file that does not exist stops every command with exit code `2`. So does a file that cannot be
 read or parsed, and a value of the wrong type. A value that the key does not take also stops it,
-such as `links = "obsidain"`. `doctor` is the exception: it reports the problem and goes on.
+such as `links = "obsidain"` or `seg = 0`, and a key that the project file cannot set. `doctor` is the
+exception: it reports the problem and goes on without the value.
+
+## Keys that the project file can set
+
+The project file comes with the current directory. In a cloned repository or an extracted archive,
+another person wrote it. Thus it can set only the keys in this table:
+
+| Section | Keys |
+|---------|------|
+| `[mineru]` | `effort` |
+| `[convert]` | `timeout`, `gap`, `seg`, `maxrun`, `tiny_px2` |
+| `[qa]` | `dpi`, `seed`, `pages` |
+| `[mineru_cloud]` | `model_version`, `language`, `extra_formats`, `poll_timeout`, `max_pages`, `retries`, `retry_base_delay`, `poll_max_transient` |
+| `[output]` | `links` |
+
+The project file cannot set the other keys. They start a program, or choose a server, a token, an
+SSH host or a folder:
+
+- `[mineru]`: `binary`, `model_source`, `hybrid_server_url`
+- `[convert]`: `out_root`, `workdir`
+- `[qa]`: `root`
+- `[mineru_cloud]`: `token`, `token_file`, `base_url`
+- `[output]`: `vault`
+- `[remote]`: all keys
+
+When the project file sets one of them, each command stops with exit code `2` and names the key.
+
+Set such a key in the user config. If you wrote the project file or you trust it, you can also name
+it: `pdf2wiki --config pdf2wiki.toml convert ...`. pdf2wiki then does not read the user config.
+
+## Limits of the numbers
+
+A number out of its range stops the command. `nan` and `inf` are never in the range.
+
+| Key | Lowest | Highest |
+|-----|--------|---------|
+| `[convert]` `timeout` | 1 | 604800 |
+| `[convert]` `gap` | 0 | 1000 |
+| `[convert]` `seg` | 1 | 10000 |
+| `[convert]` `maxrun` | 1 | 1000 |
+| `[convert]` `tiny_px2` | 0 | 100000000 |
+| `[qa]` `dpi` | 1 | 1200 |
+| `[qa]` `seed` | -9223372036854775808 | 18446744073709551615 |
+| `[qa]` `pages` | 1 | 10000 |
+| `[remote]` `connect_timeout` | 1 | 3600 |
+| `[remote]` `convert_timeout` | 1 | 604800 |
+| `[remote]` `fetch_timeout` | 1 | 604800 |
+| `[remote]` `reap_grace` | 0 | 604800 |
+| `[remote]` `max_consec_fail` | 0 | 1000 |
+| `[mineru_cloud]` `poll_timeout` | 1 | 604800 |
+| `[mineru_cloud]` `max_pages` | 1 | 10000 |
+| `[mineru_cloud]` `retries` | 1 | 100 |
+| `[mineru_cloud]` `retry_base_delay` | 0 | 3600 |
+| `[mineru_cloud]` `poll_max_transient` | 0 | 1000 |
+
+No text value can hold a control character. In the project file, a text value can have 100 characters at
+most.
 
 ## Example
+
+This is a user config, `~/.config/pdf2wiki/config.toml`:
 
 ```toml
 [mineru]

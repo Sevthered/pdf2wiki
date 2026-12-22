@@ -1,7 +1,7 @@
 version: 2
 updates:
-  # Python dependencies declared in pyproject.toml (runtime + dev group).
-  - package-ecosystem: "pip"
+  # Python dependencies in pyproject.toml and uv.lock (runtime, dev and build groups).
+  - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"

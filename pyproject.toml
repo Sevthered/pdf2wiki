@@ -1,6 +1,6 @@
 [project]
 name = "pdf2wiki"
-version = "0.5.0"
+version = "0.5.1"
 description = "Convert technical books (native-text PDFs) into clean, chapter-split, LLM-ready Markdown using a dual-pass MinerU pipeline plus fidelity-preserving post-processing."
 authors = [{ name = "Sevthered" }]
 readme = "README.md"
@@ -9,7 +9,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "pymupdf>=1.24,<2",
-    "requests>=2.28",     # mineru.net Cloud API (convert --mineru-cloud)
+    "requests>=2.33",     # mineru.net Cloud API (convert --mineru-cloud); older ones have known CVEs
 ]
 keywords = ["pdf", "markdown", "mineru", "obsidian", "knowledge-base", "book", "conversion"]
 classifiers = [
@@ -55,7 +55,10 @@ dev = [
     # disagrees with it on a hard break after a backslash, which made an earlier measurement report
     # five regressions that were not real.
     "cmarkgfm>=2025.10.22",
+    "pyyaml>=6",  # tests/test_release_pipeline.py reads the workflows
 ]
+# The build backend, so that uv.lock pins it with its hash. `scripts/build-dist` builds with these pins.
+build = ["hatchling"]
 
 [tool.ruff]
 line-length = 100

@@ -1,6 +1,6 @@
 header:
   schema-version: 2.2.0
-  last-updated: '2026-08-14'
+  last-updated: '2026-12-22'
   last-reviewed: '2026-08-14'
   url: https://github.com/Sevthered/pdf2wiki/blob/main/security-insights.yml
   comment: |
@@ -94,9 +94,9 @@ repository:
     assessments:
       self:
         evidence: https://github.com/Sevthered/pdf2wiki/blob/main/docs/security/assurance-case.md
-        date: '2026-07-24'
+        date: '2026-12-22'
         comment: |
-          Security assurance case: threat model over four trust boundaries, trust-boundary
+          Security assurance case: threat model over seven trust boundaries, trust-boundary
           identification, input-validation map, and a requirement-to-evidence table.
     tools:
       - name: Dependabot

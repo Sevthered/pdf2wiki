@@ -7,7 +7,7 @@ there are no long-term support branches.
 
 | Version        | Supported |
 |----------------|-----------|
-| latest `0.2.x` | ✅        |
+| the latest release on PyPI | ✅ |
 | anything older | ❌        |
 
 **Scope and duration of support.** Support covers **security fixes only** (not backported features). A
@@ -33,13 +33,16 @@ anonymous). GitHub Security Advisories records reporter credit automatically.
 
 - **Data egress:** in `--mineru-cloud` mode pdf2wiki uploads the source PDF to the third-party
   mineru.net service. This is behind an explicit opt-in flag and is logged loudly; do not use it for
-  material you cannot send off-site. See the cloud how-to in `docs/`.
+  material you cannot send off-site. See the cloud how-to in `docs/`. `--hybrid-server-url` sends page
+  data to a server that you choose. Your user config can set it for each run, but a `pdf2wiki.toml` in the
+  current directory cannot. `--remote` uploads no book: the PDF must already be on the host.
 - **External process:** pdf2wiki drives the MinerU CLI as a subprocess. Vulnerabilities in MinerU
   itself should be reported to that project; report here anything about how pdf2wiki *invokes* it
   (argument handling, path/quoting, remote execution over SSH).
 - **Releases** are published via PyPI Trusted Publishing (OIDC, no stored token) and carry PEP 740
   provenance attestations — verify them on the PyPI file page. Release **version tags are
-  cryptographically signed**; verify one with `git tag -v vX.Y.Z`.
+  cryptographically signed**; verify one with `git tag -v vX.Y.Z`. The release workflow builds only from a
+  signed tag that agrees with the package version, with a build backend that `uv.lock` pins.
 - **Commits** are signed off under the [Developer Certificate of Origin](https://developercertificate.org/)
   (`Signed-off-by:` trailer) — see `CONTRIBUTING.md`.
 
@@ -48,12 +51,17 @@ anonymous). GitHub Security Advisories records reporter credit automatically.
 The project uses very few secrets and manages them as follows (storage, access, rotation):
 
 - **mineru.net API token** (optional `--mineru-cloud` mode, user-supplied): read from the
-  `MINERU_API_TOKEN` environment variable or a user-managed token file; never committed (the
-  token-bearing `pdf2wiki.toml` is git-ignored), never written to disk by the tool, and redacted from
-  all logging. Rotate it at <https://mineru.net/apiManage/token> and update your env var / token file.
+  `MINERU_API_TOKEN` environment variable, a token file or the user config. pdf2wiki never writes it to
+  disk and never logs it. A `pdf2wiki.toml` in the current directory cannot set it. Keep the token file and
+  a config file with a token out of version control: nothing in your own repository ignores them. Rotate the
+  token at <https://mineru.net/apiManage/token> and update your env var, token file or config.
 - **`CODECOV_TOKEN`** (CI coverage upload): stored only as a GitHub Actions **encrypted repository
-  secret**, exposed to a single trusted CI step; rotate by regenerating it in Codecov and updating the
-  GitHub secret.
+  secret**, exposed to a single trusted CI step. The job of that step runs no test and no dependency of
+  the project. Rotate by regenerating it in Codecov and updating the GitHub secret.
+- **`CODEBERG_DEPLOY_KEY`** (push of the read-only copy to Codeberg): an SSH deploy key with write access
+  to that one repository, stored as a GitHub Actions **encrypted repository secret**. Only `mirror.yml`
+  uses it, and that workflow runs no project code. Rotate it: make a new key pair, replace the deploy key
+  on Codeberg, and update the GitHub secret.
 - **`SCORECARD_TOKEN`** (lets OpenSSF Scorecard read branch-protection rules): a **fine-grained PAT**
   with only `Administration: read` on this repository, stored as a GitHub Actions **encrypted
   repository secret**. Fine-grained PATs expire after at most one year — rotate before expiry by
@@ -74,5 +82,5 @@ a requirement→evidence table — see [`docs/security/assurance-case.md`](docs/
 ## Security Insights
 
 Machine-readable security metadata (OpenSSF [Security Insights](https://github.com/ossf/security-insights-spec)
-v2.2.0) — including the project's OSPS Baseline Level 1 self-attestation — is published at
+v2.2.0) — including the project's OSPS Baseline Level 2 self-attestation — is published at
 [`security-insights.yml`](security-insights.yml).

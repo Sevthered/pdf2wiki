@@ -84,6 +84,10 @@ following an attacker-supplied non-HTTPS URL (SSRF-adjacent).
 - **Zip-slip is blocked.** The result ZIP is extracted by `_safe_extract` (`cloud.py`), which
   resolves each member's real path and rejects any member that does not stay within the destination
   directory *before* calling `extractall`.
+- **An image path cannot name another local file.** The result's `content_list.json` names each image.
+  `collect_images` (`merge.py`) resolves the real path and copies only a file inside the folder of
+  that pass. It logs and removes any other path. The local MinerU output (B2) goes through the same
+  check.
 - **The result has size limits.** The download is streamed and refused past `MAX_DOWNLOAD_BYTES`
   (2 GiB), and a declared `Content-Length` above it is refused before the body is read
   (`cloud.py` `_read_capped`). `_safe_extract` refuses an archive with more than `MAX_MEMBERS`
@@ -114,6 +118,7 @@ pdf2wiki follows an **allowlist / fail-closed** stance at each point where exter
 |-------|-----------|-------|
 | Outbound URLs (API base, upload, download) | scheme allowlist — **`https` only**, else refuse | `cloud.py` `_require_https` |
 | mineru.net result ZIP members | realpath must stay within the destination dir, else refuse to extract | `cloud.py` `_safe_extract` |
+| Image paths in `content_list.json` (cloud and local) | realpath must stay within the folder of the pass, else the image is skipped with a message | `merge.py` `collect_images` |
 | mineru.net result size | download ≤ 2 GiB, ≤ 100,000 members, ≤ 8 GiB uncompressed, else refuse before writing | `cloud.py` `_read_capped`, `_safe_extract` |
 | Book slug, `qa sample` run name, batch `slug` and `domain` | one path segment: `[A-Za-z0-9][A-Za-z0-9._-]*`, no `..`, else exit 2 before writing; a batch `slug` is also unique | `slug.py` `check_slug`; called by `convert_book`, `convert_book_cloud*`, `LocalExecutor.fetch`, `LocalExecutor.artifacts_dir`, `SSHExecutor.convert`, `SSHExecutor.fetch`, `sample_pages`, `load_books` |
 | Subprocess arguments (MinerU, ssh, scp) | passed as an `argv` list, never a shell string (`shell=True` is never used) | `executor.py` `SSHExecutor._run`, `merge.py` `run_mineru` |

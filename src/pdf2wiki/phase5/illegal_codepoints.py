@@ -30,7 +30,9 @@ Two consequences shape this step:
 **Drop, do not substitute.** The characters print as *nothing* on the page, so removing them
 reproduces what the reader sees, and a ``U+FFFD`` planted inside a C++ string literal would be a
 character the source never had. The underlying text is already unrecoverable in the PDF -- do not
-"repair" it by guessing the original word.
+"repair" it by guessing the original word. This is true only for a glyph that prints as nothing. When
+the page shows a glyph there, such as a "missing glyph" box, ``convert`` has already written ``U+FFFD``
+for it (``mark_unreadable`` in ``convert/merge.py``), because this step cannot see the page.
 
 **Private Use Area codepoints are NOT touched here.** They are a different problem with a different
 answer: PUA glyphs carry real characters (π, Σ, →) and are remapped by

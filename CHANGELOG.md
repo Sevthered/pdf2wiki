@@ -15,6 +15,15 @@ All notable changes to this project are documented here. The format is based on
   ASCII glyph has only another width. This check does not accept a font with much Chinese, Japanese or
   Korean text. In a code line with characters that are not ASCII, the width of a column now comes from
   the ASCII glyphs, so a double-width character does not change the indentation.
+- **A visible character that the PDF does not give is no longer dropped with no sign.** Some PDFs draw a
+  "missing glyph" box, because their font does not have the character. The Python tutorial has three in
+  a dictionary key. The text layer gives U+0000 for each, and `phase5` drops a U+0000, so the key became
+  `''`. Now `convert` looks at the page. When the page shows a glyph there, the Markdown gets a visible
+  U+FFFD, and the log gives the number and the pages. The real character is not in the PDF, so `convert`
+  cannot restore it. A glyph that prints as nothing is dropped, as before. This applies to local and
+  cloud mode. A single cloud pass has one Markdown file with no pages, so it writes the marks only when
+  all such glyphs of the PDF are visible. When `convert` cannot tell, it changes nothing and gives a
+  warning.
 
 ## [0.5.2] - 2026-12-22
 

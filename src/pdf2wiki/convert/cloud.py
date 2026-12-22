@@ -691,7 +691,7 @@ def convert_book_cloud(
     Raises InvalidSlugError, before any work, for a slug that is not one safe folder name.
     """
     from ..config import load_config
-    from .merge import CoverageError
+    from .merge import NUL, CoverageError
 
     check_slug(slug, "slug")  # before the upload, and before any folder is made under out_root
     cfg = cfg or load_config()
@@ -756,6 +756,8 @@ def convert_book_cloud(
                 "⚠ WARNING: the result has no *_content_list.json, so pdf2wiki cannot check it for a "
                 "lost page"
             )
+        if NUL in md_text:
+            md_text = _mark_unreadable_text(md_text, pdf_path, say)
         os.makedirs(work, exist_ok=True)
         with open(os.path.join(work, f"{slug}.md"), "w", encoding="utf-8") as f:
             f.write(md_text)
@@ -773,6 +775,31 @@ def convert_book_cloud(
     except (CloudError, CoverageError) as e:
         say(f"FAILED (mineru.net Cloud): {e}")
         return False, "\n".join(lines)
+
+
+def _mark_unreadable_text(md: str, pdf_path: str, say: Callable[[str], None]) -> str:
+    """`mark_unreadable` for the one Markdown file of a single pass. It has no pages, so the marks are
+    written only when the PDF shows each glyph that has no character, on all its pages."""
+    import pymupdf
+
+    from .merge import NUL, REPLACEMENT, UnreadableGlyphs, left_note, marked_note, unreadable_glyphs
+
+    seen: dict[int, UnreadableGlyphs] = {}
+    try:
+        with pymupdf.open(pdf_path) as doc:
+            for p in range(doc.page_count):
+                if any(g := unreadable_glyphs(doc[p])):
+                    seen[p] = g
+    except Exception as e:  # moved, changed or damaged: the pass is good, and phase 5 drops them
+        say(f"unreadable characters: PDF not checked: {_plain(e)}")
+        seen = {}
+    count = md.count(NUL)
+    if seen and not any(g.blank for g in seen.values()):
+        say(marked_note(count, seen))
+        return md.replace(NUL, REPLACEMENT)
+    if not seen or any(g.shown for g in seen.values()):
+        say(left_note(count, [p for p, g in seen.items() if g.shown]))
+    return md
 
 
 # The pass is cached before its files are read, so a second run would stop at the same file.
@@ -866,6 +893,7 @@ def convert_book_cloud_merge(
         CoverageError,
         collect_images,
         detect_watermarks,
+        mark_unreadable,
         merge,
         normalize_chapters_from_toc,
         render,
@@ -873,6 +901,7 @@ def convert_book_cloud_merge(
         text_layer_lines,
         textlayer_indent,
         toc_chapters,
+        watermark_forms,
     )
 
     cfg = cfg or load_config()
@@ -936,6 +965,7 @@ def convert_book_cloud_merge(
                 lines_at=text_layer_lines(doc, say),
             )
             say(f"text-layer indent: {textlayer_indent(final, doc, say)}")
+            mark_unreadable(final, doc, say)
         if toc_ch:
             final, toc_stats = normalize_chapters_from_toc(final, toc_ch)
             say(f"chapter normalize from ToC: {toc_stats}")
@@ -944,7 +974,7 @@ def convert_book_cloud_merge(
         # copies base(pipeline) images; rewrites img_path -> images/<hash>.jpg
         collect_images(final, work, say)
         md = "\n\n".join(render(Block.from_dict(b)) for b in final)
-        md = scrub_watermarks(md, wm)  # never inside a code block (#151)
+        md = scrub_watermarks(md, watermark_forms(wm))  # never inside a code block (#151)
         with open(os.path.join(work, f"{slug}.md"), "w", encoding="utf-8") as f:
             f.write(md)
         with open(os.path.join(work, "blocks.json"), "w", encoding="utf-8") as f:

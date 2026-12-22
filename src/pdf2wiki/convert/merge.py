@@ -33,7 +33,7 @@ import textwrap
 import threading
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 from urllib.parse import urlparse
@@ -1657,6 +1657,134 @@ def repair_fffd(final: list[dict[str, Any]], lines_at: LinesAt) -> dict[str, int
     return st
 
 
+# ---------- characters that the PDF does not give ----------
+# A PDF can draw a glyph that has no character, because the font of the book did not have it. The text
+# layer gives U+0000 or a noncharacter for it, and MinerU writes U+0000. The character is not in the
+# PDF, so it cannot be restored. The page decides what to write. A glyph that prints as nothing stays
+# U+0000, and phase 5 (illegal_codepoints) drops it. A glyph that the reader sees, such as a "missing
+# glyph" box, becomes U+FFFD: to drop it would change `'<box>': 1` to `'': 1` with no sign.
+
+NUL = chr(0)
+MIN_INK = 48  # gray levels (of 255) between the darkest and the lightest pixel of a visible glyph
+INK_DPI = 150
+
+
+class UnreadableGlyphs(NamedTuple):
+    """The glyphs with no character on one page: how many it shows, and how many print as nothing."""
+
+    shown: int
+    blank: int
+
+
+def _ink(pix: Any, box: Any) -> bool:
+    """Does the page picture show something in this box (in its pixels)?"""
+    x0, x1 = max(0, int(box.x0)), min(pix.width, int(box.x1) + 1)
+    y0, y1 = max(0, int(box.y0)), min(pix.height, int(box.y1) + 1)
+    seen = b"".join(pix.samples[y * pix.stride + x0 : y * pix.stride + x1] for y in range(y0, y1))
+    return bool(seen) and max(seen) - min(seen) >= MIN_INK
+
+
+def unreadable_glyphs(page: Any) -> UnreadableGlyphs:
+    """Count the glyphs of the page that have no character. The picture of the page is made one time,
+    and only when there is such a glyph."""
+    import pymupdf
+
+    from ..phase5.illegal_codepoints import ILLEGAL  # lazy: keep phase 5 off the convert path
+
+    boxes: list[Any] = []
+    flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    for blk in page.get_text("rawdict", flags=flags)["blocks"]:
+        for ln in blk.get("lines", []):
+            level = tuple(round(v, 3) for v in ln.get("dir", (1, 0))) == (1, 0)
+            for s in ln["spans"]:
+                for c in s["chars"]:
+                    if ord(c["c"]) not in ILLEGAL:
+                        continue
+                    x0, y0, x1, y1 = c["bbox"]
+                    if level:  # from the baseline up: the lines above and below can reach the box
+                        y0, y1 = c["origin"][1] - 0.6 * s["size"], c["origin"][1]
+                    # without the edges: the glyph at the side can reach into them
+                    dx, dy = (x1 - x0) * 0.15, (y1 - y0) * 0.1
+                    boxes.append(pymupdf.Rect(x0 + dx, y0 + dy, x1 - dx, y1 - dy))
+    if not boxes:
+        return UnreadableGlyphs(0, 0)
+    pix = page.get_pixmap(dpi=INK_DPI, colorspace=pymupdf.csGRAY)
+    # the text is in the frame of the page before /Rotate, the picture is in the frame after it
+    to_pixels = page.rotation_matrix * pymupdf.Matrix(INK_DPI / 72, INK_DPI / 72)
+    shown = sum(_ink(pix, (box * to_pixels).normalize()) for box in boxes)
+    return UnreadableGlyphs(shown, len(boxes) - shown)
+
+
+def mark_unreadable(final: list[dict[str, Any]], doc: Any, say: Callable[[str], None]) -> int:
+    """Replace each U+0000 in the written text of the blocks with U+FFFD, in place, when the page
+    shows each of its glyphs with no character. Returns the count. A block can run over a page break,
+    so a page with no such glyph gives the decision to the next one. The log gives each U+0000 that
+    is replaced, and each one that stays with no proof that it prints as nothing. This runs after the
+    text-layer steps, because they compare the raw characters."""
+    fields = (*FFFD_FIELDS, *FFFD_LIST_FIELDS, *FFFD_COUNT_ONLY, "content")
+    pages: dict[int, UnreadableGlyphs | None] = {}
+
+    def glyphs(p: int) -> UnreadableGlyphs | None:  # None: the page could not be read
+        if p not in pages:
+            pages[p] = UnreadableGlyphs(0, 0)
+            if 0 <= p < doc.page_count:
+                try:
+                    pages[p] = unreadable_glyphs(doc[p])
+                except Exception as e:  # said, never hidden: the characters stay as they are
+                    say(f"unreadable characters: page {p + 1} not checked: {e!r}")
+                    pages[p] = None
+        return pages[p]
+
+    marked: Counter[int] = Counter()
+    left: Counter[int] = Counter()
+    for b in final:
+        found = {f: v if isinstance(v, list) else [v] for f in fields if (v := b.get(f))}
+        n = sum(x.count(NUL) for v in found.values() for x in v if isinstance(x, str))
+        if not n:
+            continue
+        p = int(b["abs_page"]) if b.get("abs_page") is not None else -1
+        g = glyphs(p)
+        if g == (0, 0) and glyphs(p + 1) != (0, 0):
+            p, g = p + 1, glyphs(p + 1)
+        if g and g.shown and not g.blank:
+            for f, v in found.items():
+                new = [x.replace(NUL, REPLACEMENT) if isinstance(x, str) else x for x in v]
+                b[f] = new if isinstance(b[f], list) else new[0]
+            marked[p] += n
+        elif not (g and g.blank and not g.shown):
+            left[p] += n
+    if marked:
+        say(marked_note(marked.total(), marked))
+    if left:
+        say(left_note(left.total(), left))
+    return marked.total()
+
+
+def _page_list(pages: Iterable[int]) -> str:
+    """` on page(s) 1, 5` for 0-based pages. A block with no page number has -1: it gives none."""
+    known = [str(p + 1) for p in sorted(pages) if p >= 0]
+    return f" on page(s) {', '.join(known)}" if known else ""
+
+
+def marked_note(count: int, pages: Iterable[int]) -> str:
+    return (
+        f"warning: {count} unreadable character(s){_page_list(pages)}: the PDF shows a glyph but has "
+        "no text for it, so the Markdown has U+FFFD in its place"
+    )
+
+
+def left_note(count: int, pages: Iterable[int]) -> str:
+    return (
+        f"warning: {count} unreadable character(s){_page_list(pages)} stay U+0000, and phase5 drops "
+        "them: pdf2wiki could not tell if the PDF shows a glyph for each. Compare with the PDF."
+    )
+
+
+def watermark_forms(wm: set[str]) -> set[str]:
+    """The watermarks as `detect_watermarks` read them, and as `mark_unreadable` can write them."""
+    return wm | {w.replace(NUL, REPLACEMENT) for w in wm}
+
+
 # ---------- code indentation from the text layer (#183) ----------
 # The pipeline pass drops the leading whitespace of code lines, and the hybrid VLM guesses it. Its
 # guess can be valid Python with the wrong nesting, which no parse check catches. A PDF draws code
@@ -2705,13 +2833,16 @@ def convert_book(
             final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2, lines_at=lines_at)
             say(f"text-layer indent: {textlayer_indent(final, doc, say)}")
             say(f"U+FFFD repair: {repair_fffd(final, lines_at)}")
+            mark_unreadable(final, doc, say)
             toc_ch = toc_chapters(doc)
         if toc_ch:
             final, toc_stats = normalize_chapters_from_toc(final, toc_ch)
             say(f"chapter normalize from ToC: {toc_stats}")
         collect_images(final, work, say)
         md = "\n\n".join(render(Block.from_dict(b)) for b in final)
-        md = scrub_watermarks(md, wm)  # embedded in captions/merged text; never in code (#151)
+        md = scrub_watermarks(
+            md, watermark_forms(wm)
+        )  # embedded in captions/merged text; never in code (#151)
         with open(f"{work}/{slug}.md", "w", encoding="utf-8") as f:
             f.write(md)
         with open(f"{work}/blocks.json", "w", encoding="utf-8") as f:

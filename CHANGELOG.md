@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-22
+
 ### Fixed
 - **Code fonts with filler in their width table.** `convert` did not see the code font of some PDFs as
   monospace, such as `mplus1mn` in *Pro Git*, which Asciidoctor PDF makes. The font has a neutral name,
@@ -1490,7 +1492,8 @@ Six MEDIUM findings from the same scan:
 - Full documentation set under `docs/` (Diátaxis: tutorials, how-to, reference, explanation) plus an
   arc42/C4 architecture overview.
 
-[Unreleased]: https://github.com/Sevthered/pdf2wiki/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/Sevthered/pdf2wiki/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/Sevthered/pdf2wiki/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/Sevthered/pdf2wiki/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Sevthered/pdf2wiki/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Sevthered/pdf2wiki/compare/v0.4.3...v0.5.0

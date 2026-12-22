@@ -60,7 +60,7 @@ shapes that converted books have:
 |---|---|---|
 | A chapter number alone | `# 13`, then `## Java` | The number line goes. The next heading becomes the H1, `# Java`. |
 | A copy of the title | `# 9: Podman as a service`, then `# Podman as a service` | The copy goes. |
-| A comment outside a fence | `# Run OPA for command list` with two or more spaces at its end, then `$ opa` on the next line | The `#` becomes `\#`. |
+| A comment outside a fence | `# Run OPA for command list` with two or more spaces at its end, then a line of code such as `$ opa` on the next line | The `#` becomes `\#`. |
 
 A number is one to three digits, or a Roman numeral from I to XXXIX. Only empty lines can be between
 the number and the title. An image can also be between a title and its copy. An empty H1 goes too when
@@ -74,16 +74,18 @@ These shapes stay as they are, because the repair could join two chapters:
 
 - a number with text below it: a book can have chapters with a number only
 - a number before a heading that does not name a chapter: a numbered section such as
-  `## 3.1 First section`, `## This chapter covers`, or a name such as `## Summary` or `## Introduction`
+  `## 3.1 First section`, `## This chapter covers`, a name such as `## Summary` or `## Introduction`,
+  or an H2 that the book has more than once
 - a second heading that adds a number: `# Introduction`, then `# 1 Introduction`
 - a number before a heading that has another number, such as `# 5`, then `## 1. Setup`
 - a part and its first chapter with the same title or the same number
-- a line with spaces at its end that starts with a chapter number or with `Chapter`, `Appendix` or
-  `Part`, that has a heading or an image below it, or that is the only H1
+- a line with spaces at its end that can be a title: the next line does not look like code, or the
+  line starts with a chapter number or with `Chapter`, `Appendix` or `Part`
+- a single `I`, `V` or `X` in a book with no second Roman numeral
 
 `phase5` and `batch` print one line for each repair. They also print a warning for each chapter file
-that does not look like a chapter: its title is only a number, it has no text, or an earlier file has
-the same title. A part page with no text gives no warning. Read these lines before you use the files.
+that does not look like a chapter: its title is only a number, it has no text, an earlier file has the
+same title, or its title can be a comment. A part page with no text gives no warning. Read these lines before you use the files.
 
 **Limit.** A book that has its chapters at H2 and its sidebars at H1 is not repaired.
 

@@ -53,6 +53,10 @@ def split_lines(report: dict[str, Any]) -> list[str]:
         ("comments", "a comment outside a fence, not a chapter; escaped"),
     ):
         out += [f"heading {t!r}: {what}" for t in report["heading_repair"][kind]]
+    out += [
+        f"⚠ heading {t!r}: text right below it and spaces at its end; it can be a comment"
+        for t in report["heading_repair"]["unsure"]
+    ]
     return out + [f"⚠ {s}" for s in report["chapter_split"]["suspects"]]
 
 

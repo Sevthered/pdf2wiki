@@ -31,7 +31,7 @@ def titles(md):
 
 def unchanged(md):
     fixed, stats, _ = heading_repair.repair(md)
-    return fixed == md and not any(stats.values())
+    return fixed == md and not any(v for k, v in stats.items() if k != "unsure")
 
 
 ISSUE = """# Arrays and Strings
@@ -83,6 +83,10 @@ def test_a_number_alone_gives_its_place_to_the_next_heading(md, want):
         "# 5\n\n## 1. Setup\n\ntext\n\n## 2. Usage\n\ntext\n",  # a section with its own number
         "# 2\n\n# 5: Pods\n\ntext\n",
         "# 1: Basics\n\n# 1\n\ntext\n",  # a part, then a chapter that lost its title
+        "# 5\n\n## Technical requirements\n\ntext\n",
+        "# 5\n\n## Try it\n\ntext\n\n# 6\n\n## Try it\n\ntext\n",  # a section of each chapter
+        "# X\n\n## Posting basics\n\ntext\n",  # a title, not the number 10
+        "# Basics\n\n# 1\n\n# Basics\n\ntext\n",  # a part and its first chapter, one title
         "# 5\n\n## Summary\n\ntext\n",  # a name that sections have in each chapter
         "# 12\n\n## 12-1 Foo\n\ntext\n",
         "# Intro\n\ntext\n\n# \n\n## Setup\n\ntext\n",  # an empty H1 never was a chapter
@@ -101,6 +105,11 @@ def test_a_number_alone_gives_its_place_to_the_next_heading(md, want):
 )
 def test_a_number_that_can_be_a_chapter_stays(md):
     assert unchanged(md)
+
+
+def test_a_one_letter_numeral_is_a_number_when_the_book_has_a_second_one():
+    md = "# I\n\n# Basics\n\ntext\n\n# II\n\n# Practice\n\ntext\n"
+    assert titles(md) == ["Basics", "Practice"]
 
 
 # --- a second copy of the title ---
@@ -172,6 +181,7 @@ def test_a_copied_number_goes_when_the_copied_title_follows():
         "\\$ opa   ",  # Policy as Code
         "$ opa",
         "mgmt: enabled: false",  # Policy as Code: a Helm value, not a command
+        "Warning: PolicyException resources would not be processed",  # Policy as Code: output
         "/build/logs/ @doctocat",  # Building Microservices: CODEOWNERS
     ],
 )
@@ -189,13 +199,16 @@ def test_an_h1_with_a_hard_break_is_a_comment(after):
         "# 1. Understanding Adversaries\nBy Heather Adkins and David Huska\n",  # a real byline
         "# Title  \n\ntext\n",  # spaces at the end, but the block ends here
         "# Title \ntext\n",  # one space is not a hard break
+        "# Intro\n\ntext\n\n# Install \n$ opa\n",
         "# Title  ",
+        "# Intro\n\ntext\n\n# Understanding Adversaries  \nBy Heather Adkins\n\ntext\n",
+        "# Intro\n\ntext\n\n# Databases  \nA practical guide\n\ntext\n",
         "# Databases  \n# Queues\n\ntext\n",  # the next line is a heading or an image
         "# Databases  \n![](images/a.jpg)\n\n# Queues\n",
-        "# Intro\n\ntext\n\n# Chapter 2: Databases  \nJane Doe\n\ntext\n",  # it has a label
-        "# Intro\n\ntext\n\n# 2. Databases  \nJane Doe\n\ntext\n",
-        "# Intro\n\ntext\n\n# Part Two  \nJane Doe\n\ntext\n",
-        "# Only Title  \nBy Me\n\ntext\n",  # the only H1: with no H1, the split fails
+        "# Intro\n\ntext\n\n# Chapter 2: Databases  \nNote: read this first\n\ntext\n",  # it has a label
+        "# Intro\n\ntext\n\n# 2. Databases  \nNote: read this first\n\ntext\n",
+        "# Intro\n\ntext\n\n# Part Two  \nNote: read this first\n\ntext\n",
+        "# Only Title  \nNote: read this first\n\ntext\n",  # the only H1: with no H1, the split fails
         "```\n# comment   \n$ opa\n```\n",
     ],
 )
@@ -360,6 +373,13 @@ def test_a_split_that_looks_wrong_gives_a_warning(tmp_path):
     assert "⚠ 02-empty.md: no text" in out
     assert "⚠ 04-tools.md: the same title as 03-tools.md" in out
     assert out.count("⚠") == 3
+
+
+def test_a_title_that_can_be_a_comment_gives_a_warning(tmp_path):
+    md = "# Intro\n\ntext\n\n# Databases  \nBy Jane Doe\n\ntext\n"
+    assert split_lines(_report(tmp_path, md)) == [
+        "⚠ heading 'Databases': text right below it and spaces at its end; it can be a comment"
+    ]
 
 
 def test_a_part_page_with_no_text_gives_no_warning(tmp_path):

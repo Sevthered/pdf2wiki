@@ -11,7 +11,8 @@ Three shapes, each one found in converted books:
 - **A copy of the title.** `# 9: Podman as a service` then `# Podman as a service`. The copy goes.
 - **A comment outside a fence.** `# Run OPA for command list   ` with `$ opa` on the next line. The
   two trailing spaces are a Markdown hard break, so both lines are one paragraph of the converter,
-  which puts an empty line after each block. The `#` gets a backslash.
+  which puts an empty line after each block. The next line must also look like code, because a real
+  title can have a byline there. The `#` gets a backslash.
 
 A wrong repair joins two chapters or gives a chapter a wrong name, and that is worse than a chapter
 too many. So each rule needs the headings to touch: only empty lines can be between them (and an
@@ -23,6 +24,7 @@ analysis as `repair`, so the page ranges follow the same chapters.
 
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 
 from . import fences
@@ -30,7 +32,9 @@ from . import fences
 HEADING = re.compile(r"^(#{1,2})(?: +(.*?))?[ \t]*$")  # a space, as in `chapter_split.H1`
 COMMENT = re.compile(r"^# .*\S {2,}$")
 IMAGE = re.compile(r"^!\[[^\]]*\]\([^)]*\)\s*$")
-_ANY_HEADING = re.compile(r"^#{1,6}(?:\s|$)")
+# The line below a comment: a shell prompt, a path, or a `key: value` line. A byline, a subtitle, an
+# image or a heading is none of these.
+_CODE_LINE = re.compile(r"\\?[$%>] ?\S|[~.*]{0,2}/\S|[\w.-]+:(?:\s|$)")
 _CHAPTER_WORD = re.compile(r"# (?:chapter|appendix|part)\b", re.I)  # never the start of a comment
 
 # 1 to 39 in Roman numerals. Not C, D, L or M: `# C` is the title of a chapter on the language.
@@ -41,7 +45,8 @@ _NUMBER = re.compile(rf"(\d{{1,3}}|{_ROMAN})\.?")
 _NOT_A_TITLE = re.compile(
     r"\d+[.\-\u2010-\u2015]\d.*|(?:in )?this (?:chapter|appendix)\b.*"
     r"|(?:introduction|overview|summary|conclusions?|background|contents|notes|references"
-    r"|further reading|(?:learning )?objectives|key (?:terms|points|concepts|takeaways)"
+    r"|further reading|(?:technical )?requirements|prerequisites|what you(?:'ll| will) learn"
+    r"|(?:learning )?objectives|key (?:terms|points|concepts|takeaways)"
     r"|(?:review )?(?:questions|exercises?|problems)|quiz)[.:]?",
     re.I,
 )
@@ -111,6 +116,14 @@ def resolve(items: list[Item]) -> Result:
     """Find the chapter numbers and the copies that are not chapters of their own."""
     res = Result()
     level = [it.level for it in items]
+    sections = Counter(_key(it.title) for it in items if it.level == 2)
+    romans = {it.title.rstrip(".") for it in items if is_number(it.title) and it.title[0] in "IVX"}
+
+    def gives_way(title: str) -> bool:
+        """True for no title, or a number. `I`, `V` or `X` is a number only if the book has a second
+        Roman numeral: it can also be the title of a chapter."""
+        one_letter = title.rstrip(".") in ("I", "V", "X")
+        return not title or (is_number(title) and (not one_letter or len(romans) > 1))
 
     def after(i: int, *, images: bool = False) -> int | None:
         for k in range(i + 1, len(items)):
@@ -118,12 +131,12 @@ def resolve(items: list[Item]) -> Result:
                 return k if level[k] else None
         return None
 
-    def label_before(i: int) -> str | None:
-        """The label of the H1 that comes before item `i`, with at most an image between them."""
+    def title_before(i: int) -> str:
+        """The title of the H1 that comes before item `i`, with at most an image between them."""
         for k in range(i - 1, -1, -1):
             if k not in res.dropped and not items[k].image:
-                return _label(items[k].title)[0] if level[k] == 1 else None
-        return None
+                return items[k].title if level[k] == 1 else ""
+        return ""
 
     def copies() -> None:
         for i, it in enumerate(items):
@@ -147,7 +160,7 @@ def resolve(items: list[Item]) -> Result:
 
     def numbers() -> None:
         for i, it in enumerate(items):
-            if level[i] != 1 or i in res.dropped or (it.title and not is_number(it.title)):
+            if level[i] != 1 or i in res.dropped or not gives_way(it.title):
                 continue
             k = after(i)
             if k is None:
@@ -159,11 +172,16 @@ def resolve(items: list[Item]) -> Result:
             number, own = _key(it.title.rstrip(".")), _label(title)[0]
             if it.title and own not in (None, number):  # `# 5`, `## 1. Setup`: another number
                 continue
+            before = title_before(i)
+            if it.title and before and _is_copy(before, title):
+                continue  # `# Basics` (a part), `# 1`, `# Basics`: without the 1 it looks like a copy
             if level[k] == 2:
                 if not it.title:  # an empty H1 never was a chapter: the section stays a section
                     continue
-                if label_before(i) == number:
+                if before and _label(before)[0] == number:
                     continue  # `# 5: Pods`, `# 5`, `## Setup`: the title can be the heading before
+                if sections[_key(title)] > 1:  # `## Try it` in each chapter names no chapter
+                    continue
                 level[k] = 1
                 res.promoted.add(k)
             res.dropped[i] = "numbers"
@@ -179,27 +197,27 @@ def resolve(items: list[Item]) -> Result:
     return res
 
 
-def _escape_comments(lines: list[str], code: set[int]) -> list[str]:
-    """Put a backslash before each comment, in `lines`. Returns the text of the comments."""
+def _escape_comments(lines: list[str], code: set[int]) -> tuple[list[str], list[str]]:
+    """Put a backslash before each comment, in `lines`. Returns the text of the comments, and the text
+    of each H1 that has the hard break of a comment but can be a real title, for a warning."""
     h1 = [i for i, ln in enumerate(lines) if i not in code and re.match(r"# .", ln)]
     found: list[int] = []
+    unsure: list[int] = []
     for i in reversed(h1):  # from the end: a comment can have a second comment line below it
         below = lines[i + 1] if i + 1 < len(lines) and i + 1 not in code else ""
-        heading = _ANY_HEADING.match(below) and i + 1 not in found
-        if (
-            COMMENT.match(lines[i])
-            and below.strip()
-            and not heading
-            and not IMAGE.match(below)
-            and not _CHAPTER_WORD.match(lines[i])
-            and _label(lines[i][2:].strip())[0] is None
-        ):
-            found.append(i)
+        if not COMMENT.match(lines[i]) or not below.strip():
+            continue
+        named = _CHAPTER_WORD.match(lines[i]) or _label(lines[i][2:].strip())[0] is not None
+        certain = (i + 1 in found or _CODE_LINE.match(below)) and not named
+        (found if certain else unsure).append(i)
     if len(found) == len(h1):  # then the book has no chapter: this is not a book with comments
-        return []
+        found, unsure = [], h1[::-1]
     for i in found:
         lines[i] = "\\" + lines[i]
-    return [lines[i][3:].strip() for i in reversed(found)]
+    return (
+        [lines[i][3:].strip() for i in reversed(found)],
+        [lines[i][2:].strip() for i in reversed(unsure)],
+    )
 
 
 @dataclass
@@ -207,6 +225,7 @@ class _Analysis:
     lines: list[str]  # with the comments escaped, and nothing else changed yet
     code: set[int]
     comments: list[str]
+    unsure: list[str]
     items: list[Item]  # one for each line that is not empty
     at: list[int]  # item -> line
     res: Result
@@ -215,7 +234,7 @@ class _Analysis:
 def _analyse(md: str) -> _Analysis:
     lines = md.split("\n")
     code = fences.code_lines(lines)
-    comments = _escape_comments(lines, code)
+    comments, unsure = _escape_comments(lines, code)
     at = [i for i, ln in enumerate(lines) if ln.strip()]
     items: list[Item] = []
     for i in at:
@@ -224,7 +243,7 @@ def _analyse(md: str) -> _Analysis:
             items.append(Item(len(m.group(1)), m.group(2) or ""))
         else:
             items.append(Item(image=i not in code and IMAGE.match(lines[i]) is not None))
-    return _Analysis(lines, code, comments, items, at, resolve(items))
+    return _Analysis(lines, code, comments, unsure, items, at, resolve(items))
 
 
 def chapter_starts(md: str) -> list[tuple[str, int, int, int]]:
@@ -242,12 +261,14 @@ def chapter_starts(md: str) -> list[tuple[str, int, int, int]]:
 
 
 def repair(md: str) -> tuple[str, dict[str, list[str]], dict[int, str]]:
-    """Return (md, stats, numbers). `stats` has the text of each repaired heading, by kind.
+    """Return (md, stats, numbers). `stats` has the text of each repaired heading, by kind, and in
+    "unsure" each H1 that did not change but can be a comment.
     `numbers` has the chapter number that a title lost, by the line of the title in the new text, so
     that `xref` can still link "chapter 13"."""
     a = _analyse(md)
     lines, at, items, res = a.lines, a.at, a.items, a.res
     stats: dict[str, list[str]] = {"numbers": [], "duplicates": [], "comments": a.comments}
+    stats["unsure"] = a.unsure
     if not res.dropped and not a.comments:
         return md, stats, {}
     for k in sorted(res.dropped):

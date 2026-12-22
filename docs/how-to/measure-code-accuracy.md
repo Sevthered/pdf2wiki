@@ -42,8 +42,11 @@ column counts the code blocks that are correct so far:
 | `spaces` | Also, there is a space between two words or symbols exactly where the page has one. |
 | `blank` | Also, the blank lines inside the block are the same. |
 
-`extra` is the number of lines in code blocks that are not a code line of the page. Look at it too: a tool that
-puts prose into code blocks can find more code.
+`extra` is the number of lines in code blocks that are not a code line of the page. Look at it too: a tool
+that puts prose into code blocks can find more code.
+
+A markdown escape such as `\_` that the tool adds is not an error here, because `pdf2wiki phase5` removes it.
+A listing is not in the test when the PDF does not have its real text.
 
 ## What the score cannot tell you
 

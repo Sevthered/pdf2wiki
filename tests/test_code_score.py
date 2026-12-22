@@ -108,14 +108,83 @@ def test_prose_and_the_end_of_a_prose_line_are_not_code():
 
 def test_a_raised_star_belongs_to_its_line():
     def draw(page):
-        page.insert_text((72, 100), "func f(db  DB) {", fontname="cour", fontsize=10)
-        page.insert_text((72 + 60, 97), "*", fontname="cour", fontsize=10)
-        page.insert_text((72, 112), "}", fontname="cour", fontsize=10)
+        listing(page, "// comment\nfunc f(db  DB) {\n    x()\n}")
+        page.insert_text((72 + 60, 109), "*", fontname="cour", fontsize=10)  # 3 pt above line two
 
-    assert [k.lines for k in key_of(draw)] == [["func f(db *DB) {", "}"]]
+    (k,) = key_of(draw)
+    assert k.lines == ["// comment", "func f(db *DB) {", "    x()", "}"]
+    assert k.blank == [False, False, False]
+
+
+def test_a_blank_line_after_every_line():
+    (k,) = key_of(lambda p: listing(p, "import os\n\nx = 1"))
+    assert k.blank == [True]
+
+
+def test_inline_code_that_wraps_in_a_paragraph_is_not_code():
+    def draw(page):
+        page.insert_text((72, 100), "Call the function as in ask_ok('Yes", fontname="tiro")
+        page.insert_text((72, 113), "or no!')", fontname="cour", fontsize=10)
+        page.insert_text(
+            (72, 150), "$ ls", fontname="cour", fontsize=10
+        )  # code has space around it
+
+    assert [k.lines for k in key_of(draw)] == [["$ ls"]]
+
+
+@pytest.mark.parametrize("bad", ["\ufffd", "\0", "␣"])
+def test_a_listing_whose_text_the_pdf_does_not_have_is_no_key(bad, monkeypatch):
+    real = cs._rows
+
+    def rows(page):
+        out = real(page)
+        out[1][1][0].char = bad
+        return out
+
+    monkeypatch.setattr(cs, "_rows", rows)
+    assert key_of(listing) == []
+
+
+def test_one_piece_of_output_counts_for_one_block():
+    one, long = cs.KeyBlock(["$ ls"], []), cs.KeyBlock(["$ ls", "a.txt"], [False])
+    assert columns([one, one], "$ ls") == [1, 1, 1, 1]
+    assert columns([one, one], "$ ls", "$ ls") == [2, 2, 2, 2]
+    assert cs.score([one, long], [["$ ls", "a.txt"]]).levels == [0, 4]  # the short block is lost
+
+
+def test_a_backslash_of_the_page_must_be_in_the_output():
+    k = [cs.KeyBlock([r"grep '\$x' a_b"], [])]
+    assert columns(k, r"grep '\$x' a_b") == [1, 1, 1, 1]
+    assert columns(k, "grep '$x' a_b") == [0, 0, 0, 0]
+
+
+def test_a_missing_output_file_counts_as_lost_code(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cs, "BOOKS", {"a": None})
+    with pymupdf.open() as doc:
+        listing(doc.new_page())
+        doc.save(tmp_path / "a.pdf")
+    (tmp_path / "out").mkdir()
+    cs.report(str(tmp_path), [str(tmp_path / "out")], 0)
+    out = capsys.readouterr().out
+    assert "a.md is missing" in out
+    assert out.splitlines()[-1].split() == ["out", "0", "0", "0", "0", "1", "0"]
+
+
+def test_fetch_goes_on_after_a_book_that_changed(tmp_path, monkeypatch):
+    with pymupdf.open() as doc:
+        doc.new_page()
+        good = doc.tobytes()
+    right = cs.hashlib.sha256(good).hexdigest()
+    books = {n: (f"https://x.example/{n}", None, d, (1, 1)) for n, d in (("a", "0"), ("b", right))}
+    monkeypatch.setattr(cs, "BOOKS", books)
+    monkeypatch.setattr(cs.urllib.request, "urlopen", lambda *a, **k: cs.io.BytesIO(good))
+    with pytest.raises(SystemExit, match="a: https://x.example/a has a newer PDF"):
+        cs.fetch(str(tmp_path))
+    assert (tmp_path / "b.pdf").exists()
 
 
 def test_fences():
+    assert cs.fenced_blocks("```x = 1```\nprose\n```py\ny\n```") == [["y"]]  # inline code first
     md = "a\n```py\nx = 1\n```\n\n````md\n```\ny\n```\n````\n\n~~~\nz\n~~~\n```\nopen"
     assert cs.fenced_blocks(md) == [["x = 1"], ["```", "y", "```"], ["z"], ["open"]]
 

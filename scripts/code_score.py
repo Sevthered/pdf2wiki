@@ -68,6 +68,7 @@ INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
 CALLOUT = re.compile(r"[①-⑳❶-❿⓪]")
 RAISED = frozenset("*_^")  # a font can draw these on a baseline of their own
 FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)$")
+NOT_CODE = re.compile("[\ufffd\0␣]")  # no character in the PDF, or a wrap mark that the book adds
 MD_ESCAPE = re.compile(r"(?<!\\)\\([$*~_`#@%&!\[\]<>|-])")  # escapes that a converter adds
 QUOTES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u201c": '"', "\u201d": '"'})
 BLANK_GAP = 1.55  # a gap of more than this many line pitches is a blank line
@@ -95,6 +96,7 @@ class KeyBlock:
 @dataclass
 class Score:
     counts: Counter[str] = field(default_factory=Counter)
+    levels: list[int] = field(default_factory=list)  # columns that each key block earns
     failed: list[tuple[str, KeyBlock]] = field(
         default_factory=list
     )  # (first column that fails, block)
@@ -142,6 +144,8 @@ def _rows(page: Any) -> list[tuple[float, list[Glyph]]]:
             gap, last = y - rows[-1][0], rows[-1][1]
             raised = all(g.char in RAISED for g in new) or all(g.char in RAISED for g in last)
             if gap <= 1.5 or (raised and gap <= 0.45 * new[0].size):
+                if all(g.char in RAISED for g in last):
+                    rows[-1] = (y, last)  # the baseline is the one of the code, not of the `*`
                 last.extend(new)
                 continue
         rows.append((y, list(new)))
@@ -150,20 +154,32 @@ def _rows(page: Any) -> list[tuple[float, list[Glyph]]]:
 
 def key_blocks(page: Any, min_lines: int = 1) -> list[KeyBlock]:
     """The code blocks of a page, from the glyph positions."""
-    groups: list[list[tuple[float, list[Glyph]]]] = []
-    for y, row in _rows(page):
-        if sum(g.mono for g in row) < 0.8 * len(row):
+    rows = _rows(page)
+    is_code = [sum(g.mono for g in row) >= 0.8 * len(row) for _, row in rows]
+    groups: list[list[int]] = []  # indexes of rows
+    for i, (y, row) in enumerate(rows):
+        if not is_code[i]:
             groups.append([])  # prose ends the block
             continue
         size = row[0].size
         last = groups[-1] if groups else []
-        if not last or y - last[-1][0] > size * BLOCK_GAP or abs(size - last[0][1][0].size) > 0.6:
+        far = not last or y - rows[last[-1]][0] > size * BLOCK_GAP
+        if far or abs(size - rows[last[0]][1][0].size) > 0.6:
             groups.append([])
-        groups[-1].append((y, row))
+        groups[-1].append(i)
+
+    def in_prose(i: int) -> bool:
+        """A line of a paragraph: inline code that wraps, or `Card.py` and a full stop."""
+        y, row = rows[i]
+        near = (k for k in (i - 1, i + 1) if 0 <= k < len(rows) and not is_code[k])
+        close = any(abs(rows[k][0] - y) <= 1.5 * row[0].size for k in near)
+        return close or not all(g.mono for g in row)
+
     out = []
-    for group in (g for g in groups if len(g) >= min_lines and g):
-        if len(group) == 1 and not all(g.mono for g in group[0][1]):
-            continue  # the end of a prose line: `Card.py` and a full stop in the body font
+    for ix in groups:
+        if len(ix) < max(1, min_lines) or (len(ix) == 1 and in_prose(ix[0])):
+            continue
+        group = [rows[i] for i in ix]
         widths = sorted(g.width for _, row in group for g in row)
         width = widths[len(widths) // 2] or 1
         left = min(row[0].x for _, row in group)
@@ -174,7 +190,10 @@ def key_blocks(page: Any, min_lines: int = 1) -> list[KeyBlock]:
                 text += " " * (round((g.x - left) / width) - len(text)) + g.char
             lines.append(text)
         gaps = [b[0] - a[0] for a, b in pairwise(group)]
-        pitch = min(gaps, default=1)
+        # when each line has a blank line after it, the smallest gap is a double one
+        pitch = min([*gaps, 1.5 * group[0][1][0].size])
+        if any(NOT_CODE.search(ln) for ln in lines):
+            continue  # the text layer does not have the real code, so no answer is right
         out.append(KeyBlock(lines, [g > BLANK_GAP * pitch for g in gaps], page.number + 1))
     return out
 
@@ -190,7 +209,7 @@ def fenced_blocks(md: str) -> list[list[str]]:
     for ln in md.split("\n"):
         m = FENCE.match(ln)
         if body is None:
-            if m:
+            if m and not (m[1][0] == "`" and "`" in m[2]):  # else inline code: ```x = 1```
                 body, mark = [], m[1]
         elif m and m[1].startswith(mark) and not m[2].strip():
             out.append(body)
@@ -205,11 +224,18 @@ def _plain(line: str) -> str:
 
 
 def _chars(line: str) -> str:
-    return "".join(MD_ESCAPE.sub(r"\1", line).translate(QUOTES).split())
+    return "".join(line.translate(QUOTES).split())
 
 
 def _spaced(line: str) -> str:
-    return " ".join(MD_ESCAPE.sub(r"\1", line).translate(QUOTES).split())
+    return " ".join(line.translate(QUOTES).split())
+
+
+def _unescaped(want: str, line: str) -> str:
+    """`line` without markdown escapes, when only this makes it the line `want` of the page. `convert`
+    leaves such escapes and `phase5` removes them. A backslash that the page has must be there."""
+    plain = MD_ESCAPE.sub(r"\1", line)
+    return plain if _chars(line) != _chars(want) == _chars(plain) else line
 
 
 def _nesting(lines: list[str]) -> list[int]:
@@ -217,40 +243,53 @@ def _nesting(lines: list[str]) -> list[int]:
     return [n - min(lead) for n in lead]
 
 
-def _level(key: KeyBlock, body: list[str]) -> int:
-    """How many columns the best place of `key` in this code block earns."""
+def _places(key: KeyBlock, body: list[str]) -> list[tuple[int, range]]:
+    """Where `key` is in this code block: (how many columns it earns there, the body lines)."""
     at = [i for i, ln in enumerate(body) if ln.strip()]
-    chars, want = [_chars(body[i]) for i in at], [_chars(ln) for ln in key.lines]
-    best, n = 0, len(want)
+    n = len(key.lines)
+    out = []
     for j in range(len(at) - n + 1):
-        if chars[j : j + n] != want:
-            continue
         spot = at[j : j + n]
-        got = [body[i] for i in spot]
+        got = [_unescaped(w, body[i]) for w, i in zip(key.lines, spot, strict=True)]
         ok = (
-            True,
+            [_chars(ln) for ln in got] == [_chars(ln) for ln in key.lines],
             _nesting(got) == _nesting(key.lines),
             [_spaced(ln) for ln in got] == [_spaced(ln) for ln in key.lines],
             [b - a > 1 for a, b in pairwise(spot)] == key.blank,
         )
-        best = max(best, next((i for i, good in enumerate(ok) if not good), len(ok)))
-    return best
+        level = next((i for i, good in enumerate(ok) if not good), len(ok))
+        if level:
+            out.append((level, range(spot[0], spot[-1] + 1)))
+    return out
 
 
 def score(keys: list[KeyBlock], bodies: list[list[str]]) -> Score:
-    """Compare code blocks (lists of lines) with the answer key."""
-    out = Score()
+    """Compare code blocks (lists of lines) with the answer key. A line of the output counts for one
+    key block only: else a lost block earns points from the same lines elsewhere."""
+    out = Score(levels=[0] * len(keys))
     bodies = [[_plain(ln) for ln in b] for b in bodies]
-    for k in keys:
-        level = max((_level(k, b) for b in bodies), default=0)
+    used: set[tuple[int, int]] = set()
+    # the longest key first: a short one can be a part of it
+    for q in sorted(range(len(keys)), key=lambda q: -len(keys[q].lines)):
+        found = [
+            (level, -b, -lines[0], lines)
+            for b, body in enumerate(bodies)
+            for level, lines in _places(keys[q], body)
+            if not any((b, i) in used for i in lines)
+        ]
+        if found:
+            out.levels[q], b, _, lines = max(found, key=lambda f: f[:3])
+            used.update((-b, i) for i in lines)
+    for k, level in zip(keys, out.levels, strict=True):
         out.counts["blocks"] += 1
         out.counts.update(COLUMNS[:level])
         if level < len(COLUMNS):
             out.failed.append((COLUMNS[level], k))
     known = {_chars(ln) for k in keys for ln in k.lines}
-    lines = [ln for b in bodies for ln in b if ln.strip()]
-    out.counts["lines"] += len(lines)
-    out.counts["extra"] += sum(_chars(ln) not in known for ln in lines)
+    shown = [ln for b in bodies for ln in b if ln.strip()]
+    out.counts["lines"] += len(shown)
+    for ln in shown:
+        out.counts["extra"] += not known & {_chars(ln), _chars(MD_ESCAPE.sub(r"\1", ln))}
     return out
 
 
@@ -259,17 +298,25 @@ def score(keys: list[KeyBlock], bodies: list[list[str]]) -> Score:
 
 def fetch(folder: str) -> None:
     os.makedirs(folder, exist_ok=True)
+    failed = []
     for name, (url, member, digest, (first, last)) in BOOKS.items():
-        with urllib.request.urlopen(url, timeout=120) as r:  # noqa: S310 - fixed https URLs above
-            data = r.read()
-        if member:
-            data = zipfile.ZipFile(io.BytesIO(data)).read(member)
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r:  # noqa: S310 - fixed https URLs above
+                data = r.read()
+            if member:
+                data = zipfile.ZipFile(io.BytesIO(data)).read(member)
+        except (OSError, KeyError, zipfile.BadZipFile) as e:
+            failed.append(f"{name}: cannot get the PDF from {url}: {e}")
+            continue
         if hashlib.sha256(data).hexdigest() != digest:
-            sys.exit(f"{name}: the PDF at {url} is not the one that this test was made with")
+            failed.append(f"{name}: {url} has a newer PDF now, not the one of this test")
+            continue
         with pymupdf.open(stream=data, filetype="pdf") as src, pymupdf.open() as part:
             part.insert_pdf(src, from_page=first - 1, to_page=last - 1)
             part.save(os.path.join(folder, f"{name}.pdf"))
         print(f"{name}.pdf: pages {first}-{last}")
+    if failed:
+        sys.exit("\n".join(failed))
 
 
 def report(folder: str, outputs: list[str], show: int) -> None:
@@ -281,8 +328,13 @@ def report(folder: str, outputs: list[str], show: int) -> None:
     for out in outputs:
         total = Score()
         for name, key in keys.items():
-            with open(os.path.join(out, f"{name}.md"), encoding="utf-8", errors="replace") as f:
-                one = score(key, fenced_blocks(f.read()))
+            path, text = os.path.join(out, f"{name}.md"), ""
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            else:
+                print(f"  {path} is missing: its code blocks count as lost")
+            one = score(key, fenced_blocks(text))
             print(
                 f"  {name:26}"
                 + "".join(f"{one.counts[c]:>8}" for c in (*COLUMNS, "blocks", "extra"))

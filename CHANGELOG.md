@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **A local failure of an offloaded hybrid pass does not blame the server (#167).** With
+  `[mineru] hybrid_server_url` set, `convert` added "it must be reachable" and "Fix the server" to each
+  failure of a hybrid pass. A full disk or a PDF that cannot be read is not a problem of the server. Now
+  `convert` adds this text only when MinerU ran and failed: a timeout, an exit code that is not 0, or no
+  result.
+
 ## [0.5.1] - 2026-12-22
 
 ### Security

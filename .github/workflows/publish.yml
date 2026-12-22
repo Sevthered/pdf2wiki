@@ -4,6 +4,11 @@ name: publish
 # The build job is kept separate from the publish job so the OIDC id-token permission is
 # isolated to the step that actually uploads — the build (running project/deps) never sees it.
 # PEP 740 provenance attestations are emitted automatically by the publish action.
+#
+# The first step refuses a ref that is not a signed release tag. That stops a mistake, not a person
+# with write access: they can change this file on their own branch. Only rules of the `pypi`
+# environment on GitHub (a required reviewer, `v*` tags only) can stop that. This file cannot show if
+# they are set: gh api repos/Sevthered/pdf2wiki/environments/pypi
 
 on:
   release:
@@ -18,8 +23,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that this is a signed release tag of this version
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          stop() { echo "::error::$1"; exit 1; }
+          tag="${GITHUB_REF#refs/tags/}"
+          case "$GITHUB_REF" in
+            refs/tags/v[0-9]*) ;;
+            *) stop "$GITHUB_REF is not a release tag. Start this workflow on a v* tag." ;;
+          esac
+          object="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha')"
+          [ "${object%% *}" = tag ] || stop "$tag is a lightweight tag, so it has no signature."
+          signed="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${object#* }" --jq '"\(.verification.verified) \(.object.sha)"')"
+          [ "$signed" = "true $GITHUB_SHA" ] || stop "$tag has no valid signature for $GITHUB_SHA."
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          [ "v$version" = "$tag" ] || stop "$tag does not match version $version in pyproject.toml."
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: uv build
+        with:
+          version: "0.14.0"  # update the checksum too: uv-x86_64-unknown-linux-gnu.tar.gz.sha256
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+          enable-cache: false  # a package from the cache is not checked against its hash again
+      - run: scripts/build-dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: dist

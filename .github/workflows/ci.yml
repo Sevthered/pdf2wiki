@@ -12,6 +12,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  UV_LOCKED: "1"  # every `uv sync` and `uv run` uses uv.lock, and stops when it is out of date
+
 jobs:
   test:
     # Linux-only: conversion requires Linux + NVIDIA; the test suite is pure-Python and GPU-free,
@@ -23,6 +26,8 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
@@ -33,9 +38,38 @@ jobs:
       - run: uv run reuse lint  # REUSE 3.3: every file has SPDX copyright + license info
       - run: uv run mypy  # strict; config in pyproject [tool.mypy], src is strict-clean
       - run: uv run pytest -q --cov=pdf2wiki --cov-report=xml --cov-report=term-missing
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: matrix.python-version == '3.13'  # upload once, not per matrix leg
         with:
+          name: coverage
+          path: coverage.xml
+          retention-days: 1
+
+  build:
+    # publish.yml runs only for a release, so this job shows that its build still works
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: scripts/build-dist
+
+  coverage:
+    # Its own job, because it holds a secret: a test or a dependency in the same job could change
+    # the environment of the upload step. Nothing of the project runs here.
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1 (for the file paths)
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: coverage
+          path: ${{ runner.temp }}/coverage  # not the checkout: the test job wrote this artifact
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        with:
           token: ${{ secrets.CODECOV_TOKEN }}  # optional for a public repo; set for reliable uploads
-          files: ./coverage.xml
+          files: ${{ runner.temp }}/coverage/coverage.xml
           fail_ci_if_error: false  # a Codecov hiccup must not red the build

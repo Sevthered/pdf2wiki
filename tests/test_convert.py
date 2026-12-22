@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import pdf2wiki.convert.merge as merge_mod
 from pdf2wiki.convert.block import Block
 from pdf2wiki.convert.merge import (
-    PassFailed,
+    MinerUFailed,
     cap_runs,
     detect_watermarks,
     group_runs,
@@ -257,8 +257,8 @@ def test_run_mineru_timeout_becomes_passfailed(tmp_path, monkeypatch):
             label="pipeline 0-1",
             timeout=7200,
         )
-        assert False, "expected PassFailed"
-    except PassFailed as e:
+        assert False, "expected MinerUFailed"
+    except MinerUFailed as e:
         assert "timed out" in str(e)
     assert killed["pgid"] == 4321  # the whole process group was SIGKILLed
 

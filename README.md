@@ -16,38 +16,54 @@ Mermaid. The output suits an Obsidian vault or any Markdown-native knowledge bas
 Built on [MinerU](https://github.com/opendatalab/MinerU) with a **dual-pass strategy**. A pipeline pass
 (`-m txt`) takes the code and text from the PDF's embedded text layer. A hybrid/VLM pass
 (`--effort high`) reconstructs table grids and transcribes diagrams to Mermaid. A base-driven merge then
-grafts the good parts together. It compares the code of the two passes, and keeps the text-layer tokens
-where they differ. A post-processing chain cleans the result and splits it into per-chapter files.
+grafts the good parts together. Where the code of the two passes differs, the text layer of the PDF
+decides. A post-processing chain cleans the result and splits it into per-chapter files.
 
 Why two backends instead of one: [why a dual-backend pipeline](docs/explanation/why-dual-backend.md).
 
 ## What it catches
 
-A vision model can change code while it reads a page, and the result still looks correct. These are
-real errors from the vision pass (MinerU 3.4.2, hybrid) on programming books:
+Each MinerU pass makes its own mistakes in code, and the result can still look correct. The vision pass
+changes characters. The pipeline pass loses indentation, and some characters too. pdf2wiki compares the
+two, and uses the text of the PDF to decide when they disagree.
 
-| The PDF says | The vision pass wrote | Effect |
-|---|---|---|
-| `cstdint` | `cstdlib` | includes a different C++ header |
-| `getElementsByClassName` | `getElementsByTagName` | calls a different DOM method |
-| `TestBigEndian` | `TestBigIntian` | names a CMake module that does not exist |
-| `FetchContent_Declare` | `FetchContent_Declate` | calls a CMake command that does not exist |
+This is one block of the [Python tutorial](https://docs.python.org/3.14/archives/python-3.14-docs-pdf-a4.zip)
+(PDF page 101):
 
-pdf2wiki kept the text of the PDF in all four. It also puts a
-[`code-verify` comment](docs/reference/output-layout.md#code-verify-markers) above a block where the
-two passes differ, so that you can find it.
+```text
+for i in range(3):  # show the first 3 file headers
+    start += 14
+    fields = struct.unpack('<IIIHH', data[start:start+16])
+```
 
-**How often?** In four programming books with 2,904 code blocks, at least 49 blocks had an error of this
-type. We counted a block only when the PDF page has the correct word and does not have the wrong one.
-Blocks that the two passes split differently are not in the count, so the real number can be higher.
+| Output | What is wrong |
+|---|---|
+| MinerU 3.4.2, pipeline pass | all indentation is lost |
+| MinerU 3.4.2, hybrid pass | `'<IIIHH'` became `'<IIIIHH'`, and the comment is gone |
+| pdf2wiki | nothing |
 
-**What it does not catch:**
+**On the whole tutorial,** these are the code blocks with the same characters and the same indentation as the
+page. The table has the 376 blocks that all three outputs have:
 
-- **Indentation can be wrong.** It normally comes from the vision pass, and Python can get the wrong nesting
-  ([#183](https://github.com/Sevthered/pdf2wiki/issues/183)).
+| Output | Correct blocks |
+|---|---|
+| MinerU 3.4.2, pipeline pass | 141 (38%) |
+| MinerU 3.4.2, hybrid pass | 306 (81%) |
+| pdf2wiki | 330 (88%) |
+
+Other real errors of the vision pass, from programming books: `cstdint` became `cstdlib`,
+`getElementsByClassName` became `getElementsByTagName`, and `FetchContent_Declare` became
+`FetchContent_Declate`. pdf2wiki kept the correct word in each of them.
+
+**What can still be wrong:**
+
+- **Some code.** When the PDF does not settle a difference, pdf2wiki keeps the pipeline version and puts a
+  [`code-verify` comment](docs/reference/output-layout.md#code-verify-markers) above the block. Look at
+  these blocks first.
+- **Some indentation.** A listing that continues on the next page can lose its outer level.
 - **Tables and equations** from the vision pass are not checked against the PDF text
   ([#155](https://github.com/Sevthered/pdf2wiki/issues/155)).
-- **A bad text layer gives bad code.** Some PDFs lose characters such as `_` in their own text.
+- **A PDF with a bad text layer.** Some PDFs lose characters such as `_` in their own text.
 - **Scanned books** have no text layer, so pdf2wiki does not support them.
 
 Did a page of your book come out wrong? [Report the page](https://github.com/Sevthered/pdf2wiki/issues/new?template=conversion_report.yml).
@@ -132,7 +148,7 @@ Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for setup a
 **Reporting bugs.** Is the text of a converted book wrong? Use the
 [conversion report](https://github.com/Sevthered/pdf2wiki/issues/new?template=conversion_report.yml).
 For a crash, another defect or a feature request, open a
-[GitHub issue](https://github.com/Sevthered/pdf2wiki/issues) — the bug-report template prompts for the
+[GitHub issue](https://github.com/Sevthered/pdf2wiki/issues). The bug-report template asks for the
 version, environment, steps to reproduce, and expected vs actual behavior. **Security** issues must be
 reported privately per [SECURITY.md](SECURITY.md), never as a public issue.
 

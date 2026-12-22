@@ -13,6 +13,7 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069
 
 def plain_lines(text: str) -> str:
     """`text` with its lines and tabs, and every other control character escaped. A carriage return
-    becomes a new line: alone, it writes over the line before it."""
+    becomes a new line: alone, it writes over the line before it. The escape has the form of JSON, so
+    a JSON output stays valid."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return CONTROL.sub(lambda m: m[0] if m[0] in "\n\t" else ascii(m[0])[1:-1], text)
+    return CONTROL.sub(lambda m: m[0] if m[0] in "\n\t" else f"\\u{ord(m[0]):04x}", text)

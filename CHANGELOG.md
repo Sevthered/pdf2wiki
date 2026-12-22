@@ -76,7 +76,8 @@ All notable changes to this project are documented here. The format is based on
   remote host as it was, for example a chapter title or a remote log. Now each command escapes the control
   characters in all that it prints. A `pdf` in a books file that is not a usable path is refused.
 - **A lost image fails a remote book.** When one image was missing on the remote host, `batch --remote`
-  accepted the book with no message. Now the book fails, and the message names the image.
+  accepted the book with no message. Now the book fails, and the message names the image. A failed copy leaves
+  no part of the images, so a new run starts clean.
 
 ### Fixed
 - **The single cloud pass checks for lost pages.** `--mineru-cloud` with `pipeline`, `vlm` or `MinerU-HTML`

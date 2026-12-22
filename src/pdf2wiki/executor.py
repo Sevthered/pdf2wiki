@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import shlex
+import shutil
 import subprocess
 import sys
 from typing import Any
 
-from .plaintext import plain_lines
+from .plaintext import CONTROL, plain_lines
 from .slug import check_slug
 
 # Seconds for each optional sidecar pull (blocks.json, book.json). A few MB at most.
@@ -42,11 +42,7 @@ def validate_host(host: str) -> str:
     starts with `-` is an option to ssh: `-oProxyCommand=...` in a config file would run a
     command. Whitespace and control characters have no place in a destination either. Returns the
     host unchanged when it is fine."""
-    if (
-        not host
-        or host.startswith("-")
-        or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in host)
-    ):
+    if not host or host.startswith("-") or any(c.isspace() for c in host) or CONTROL.search(host):
         raise InvalidHostError(
             f"invalid ssh host {host!r}: it must not be empty, start with '-', "
             "or hold whitespace or control characters"
@@ -195,20 +191,28 @@ class SSHExecutor:
         )
         if r1.returncode != 0:
             return False
-        imgs = shlex.quote(f"{out_root}/{slug}/images")
+        folder = f"{out_root}/{slug}/images"
+        images, new = os.path.join(dest_dir, "images"), os.path.join(dest_dir, "images.new")
+        # Into a new folder, and swapped in only when it is complete: `scp -r` into a folder that
+        # exists makes `images/images`, and a failed pull must not leave a part of the images.
+        shutil.rmtree(new, ignore_errors=True)
         r2 = self._run(
-            ["scp", "-q", "-r", *opts, f"{self.host}:{imgs}", os.path.join(dest_dir, "images")],
-            timeout=t,
+            ["scp", "-q", "-r", *opts, f"{self.host}:{shlex.quote(folder)}", new], timeout=t
         )
-        # a book with zero figures legitimately has no images dir — only the md is mandatory
         if r2.returncode != 0:
+            # A book with no figure has no images folder on the host, and that is no error. A line that
+            # names a path BELOW the folder is: one image is lost. Other lines can be warnings of the
+            # remote shell, so they decide nothing when the folder itself is missing.
             why = [ln.strip() for ln in (r2.stderr or "").splitlines() if ln.strip()]
-            # one image that is missing is another error than a book with no images folder
-            lost = [ln for ln in why if "No such file" not in ln or re.search(r"images/[^/\s]", ln)]
-            if lost or not why:
-                reason = lost[0] if lost else f"scp exit {r2.returncode}"
+            lost = [ln for ln in why if f"{folder}/" in ln]
+            if lost or not any("No such file" in ln for ln in why):
+                shutil.rmtree(new, ignore_errors=True)
+                reason = (lost or why or [f"scp exit {r2.returncode}"])[-1]
                 print(f"  {slug}: images not fetched ({reason})", file=sys.stderr)
                 return False
+        if os.path.isdir(new):
+            shutil.rmtree(images, ignore_errors=True)
+            os.rename(new, images)
         # The sidecars feed phase5 the book metadata (book.json) and the chapter page ranges
         # (blocks.json). Both are optional: a converter older than book.json, or a single-pass
         # cloud book with no blocks.json, still has a complete Markdown. A failed pull leaves no

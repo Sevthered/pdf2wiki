@@ -33,7 +33,7 @@ def test_plain_lines_keeps_the_layout_and_escapes_the_rest():
     assert plain_lines(text) == "a\tb\nué – 文\n10%\n20%\n"
     bad = f"x{ESC}y\x07\x9b31m\u202ez\u2066\x00"
     out = plain_lines(bad)
-    assert out == "x\\x1b[2Jy\\x07\\x9b31m\\u202ez\\u2066\\x00"
+    assert out == "x\\u001b[2Jy\\u0007\\u009b31m\\u202ez\\u2066\\u0000"
 
 
 # ---------- .netrc ----------
@@ -119,7 +119,7 @@ def _remote(monkeypatch, module, stdout="", stderr="", returncode=0):
 def test_the_log_of_a_remote_host_cannot_control_the_terminal(monkeypatch):
     _remote(monkeypatch, executor, stdout=f"line 1{ESC}\nEXIT=0\n")
     ok, log = SSHExecutor("box", "/b", "~/w").convert("a.pdf", "x", "out")
-    assert ok is True and "\x1b" not in log and log.startswith("line 1\\x1b[2J\nEXIT")
+    assert ok is True and "\x1b" not in log and log.startswith("line 1\\u001b[2J\nEXIT")
 
 
 def test_an_error_of_ssh_cannot_control_the_terminal(monkeypatch):
@@ -167,7 +167,7 @@ def test_a_command_prints_the_text_of_a_book_without_control_characters(tmp_path
     cli.main(["qa", "flags", str(tmp_path / f"no{ESC}file")])  # and stderr
     out, err = capsys.readouterr()
     assert "One" in out and "\x1b" not in out + err and "\u202e" not in out + err
-    assert "no\\x1b[2Jfile" in err
+    assert "no\\u001b[2Jfile" in err
 
 
 def test_the_output_of_a_command_keeps_other_characters(tmp_path, capsys):
@@ -177,27 +177,77 @@ def test_the_output_of_a_command_keeps_other_characters(tmp_path, capsys):
     assert "Año – 文 π" in capsys.readouterr().out
 
 
-# ---------- a lost image ----------
+def test_json_output_stays_valid(tmp_path, capsys):
+    (tmp_path / "01-a.md").write_text(
+        "---\nbook: x\nchapter: 1\n---\n# A\n\n```a\x7fb\nx = 1\n```\n", encoding="utf-8"
+    )
+    assert cli.main(["listings", str(tmp_path), "--json"]) == 0
+    out = capsys.readouterr().out
+    assert "\x7f" not in out
+    assert "a\x7fb" in json.dumps(json.loads(out), ensure_ascii=False)
+
+
+# ---------- images of a remote book ----------
+
+LOCALE = "bash: warning: setlocale: LC_ALL: cannot change locale (en_US.UTF-8)"
+GONE = "No such file or directory"
+
+
+def _scp(monkeypatch, error="", names=()):
+    """A stand-in for scp: it copies `names` as the images, and then prints `error`."""
+
+    def run(cmd, **kw):
+        source, target = cmd[-2:]
+        if target.endswith(".md"):
+            with open(target, "w") as f:
+                f.write("# x")
+        elif source.endswith("/images"):
+            into = os.path.join(target, "images") if os.path.isdir(target) else target  # as scp -r
+            for name in names:
+                os.makedirs(into, exist_ok=True)
+                with open(os.path.join(into, name), "w") as f:
+                    f.write("jpeg")
+            return subprocess.CompletedProcess(cmd, int(bool(error)), "", error)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(executor.subprocess, "run", run)
 
 
 @pytest.mark.parametrize(
-    ("error", "ok"),
+    ("out_root", "error", "ok"),
     [
-        ("scp: /w/out/x/images: No such file or directory", True),  # a book with no figure
-        ("scp: images: No such file or directory", True),
-        ("scp: /w/out/x/images/a.jpg: No such file or directory", False),
-        ('scp: download "/w/out/x/images/a b.jpg": No such file or directory', False),
-        ("scp: /w/out/x/images/a.jpg: Permission denied", False),
+        ("out", f"scp: out/x/images: {GONE}", True),  # a book with no figure
+        ("out", f"scp: images: {GONE}", True),
+        ("~/images/out", f"scp: images/out/x/images: {GONE}", True),
+        ("/data/page-images/o", f"scp: /data/page-images/o/x/images: {GONE}", True),
+        ("out", f"{LOCALE}\nscp: out/x/images: {GONE}", True),
+        ("out", f"scp: /home/u/out/x/images/a.jpg: {GONE}", False),
+        ("out", f'scp: download "/home/u/out/x/images/a b.jpg": {GONE}', False),
+        ("out", f"{LOCALE}\nscp: out/x/images/a.jpg: {GONE}", False),
+        ("out", "scp: out/x/images/a.jpg: Permission denied", False),
+        ("out", "Connection closed", False),
     ],
 )
-def test_an_image_that_scp_cannot_copy_fails_the_book(tmp_path, monkeypatch, capsys, error, ok):
-    def run(cmd, **kw):
-        images = cmd[-1].endswith("images")
-        if cmd[-1].endswith(".md"):
-            with open(cmd[-1], "w") as f:
-                f.write("# x")
-        return subprocess.CompletedProcess(cmd, int(images), "", error if images else "")
+def test_only_a_lost_image_fails_the_book(tmp_path, monkeypatch, capsys, out_root, error, ok):
+    _scp(monkeypatch, error)
+    assert SSHExecutor("box", "/b", "~/w").fetch("x", out_root, str(tmp_path / "x")) is ok
+    assert ok or error.splitlines()[-1] in capsys.readouterr().err  # says why
 
-    monkeypatch.setattr(executor.subprocess, "run", run)
-    assert SSHExecutor("box", "/b", "~/w").fetch("x", "out", str(tmp_path / "x")) is ok
-    assert ok or error in capsys.readouterr().err  # says why
+
+def test_a_new_run_after_a_lost_image_gets_a_clean_folder(tmp_path, monkeypatch):
+    ex, book = SSHExecutor("box", "/b", "~/w"), tmp_path / "x"
+    _scp(monkeypatch, f"scp: out/x/images/b.jpg: {GONE}", names=["a.jpg"])
+    assert ex.fetch("x", "out", str(book)) is False
+    _scp(monkeypatch, names=["a.jpg", "b.jpg"])
+    assert ex.fetch("x", "out", str(book)) is True
+    assert sorted(p.name for p in book.rglob("*") if p.is_file()) == ["a.jpg", "b.jpg", "x.md"]
+    assert sorted(p.name for p in (book / "images").iterdir()) == ["a.jpg", "b.jpg"]
+    _scp(monkeypatch, names=["c.jpg"])  # the book changed: no image of the old one stays
+    assert ex.fetch("x", "out", str(book)) is True
+    assert [p.name for p in (book / "images").iterdir()] == ["c.jpg"]
+
+
+@pytest.mark.parametrize("host", ["box\u009b31m", "box\u202e", "bo\x1bx"])
+def test_a_host_name_with_a_control_character_is_refused(host):
+    with pytest.raises(executor.InvalidHostError):
+        SSHExecutor(host, "/b", "~/w")

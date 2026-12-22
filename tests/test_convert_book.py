@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pdf2wiki.convert.merge as merge_mod
 from pdf2wiki.config import Config
-from pdf2wiki.convert.merge import PassFailed, convert_book
+from pdf2wiki.convert.merge import MinerUFailed, PassFailed, convert_book
 
 
 def _pdf(tmp_path, pages=3, blank=()):
@@ -191,7 +191,7 @@ def test_offloaded_hybrid_failure_never_falls_back_to_local(tmp_path, monkeypatc
     pdf = _pdf(tmp_path, pages=2)
 
     def boom(a, b):
-        raise PassFailed(f"hybrid {a}-{b} exited 1")
+        raise MinerUFailed(f"hybrid {a}-{b} exited 1")
 
     calls = _fake_passes(monkeypatch, [_blk(0), _blk(1, "table")], mineru=boom)
     cfg = _cfg(tmp_path, hybrid_server_url="http://box:8000/v1")
@@ -202,6 +202,44 @@ def test_offloaded_hybrid_failure_never_falls_back_to_local(tmp_path, monkeypatc
     assert "Not falling back" in log and "server 'http://box:8000'" in log
     assert len([c for c in calls if c["pass"] == "hybrid"]) == 1  # no second, local, attempt
     assert not (tmp_path / "out" / "slug" / "slug.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("call", "cause"),
+    [("makedirs", "cannot prepare"), ("rename", "is complete in")],
+    ids=["prepare", "swap"],
+)
+def test_a_local_failure_of_an_offloaded_pass_does_not_blame_the_server(
+    tmp_path, monkeypatch, call, cause
+):
+    # #167: MinerU did not fail here, so "Fix the server and re-run" sends the user to a wrong place
+    tool = tmp_path / "mineru"
+    tool.write_text(
+        """#!/bin/sh
+if [ "$1" = "--version" ]; then echo "mineru, version 3.4.2"; exit 0; fi
+out=""; prev=""
+for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+mkdir -p "$out/x/txt"
+echo '[{"type":"table","table_body":"<table></table>","page_idx":0,"bbox":[0,0,9,9]}]' \
+  > "$out/x/txt/x_content_list.json"
+"""
+    )
+    tool.chmod(0o755)
+    real = getattr(os, call)
+
+    def no_space(path, *a, **k):
+        if str(path).endswith("hy_0_0.new"):
+            raise OSError(28, "No space left on device")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(merge_mod.os, call, no_space)
+    cfg = _cfg(tmp_path, hybrid_server_url="http://box:8000/v1", binary=str(tool))
+
+    ok, log = convert_book(_pdf(tmp_path, pages=1), "slug", str(tmp_path / "out"), cfg=cfg)
+
+    assert ok is False
+    assert cause in log and "No space left on device" in log
+    assert "was offloaded to server" not in log and "Fix the server" not in log
 
 
 def test_local_hybrid_failure_is_reported_not_raised(tmp_path, monkeypatch):

@@ -110,6 +110,11 @@ extra_formats = ["latex"]            # optional; e.g. LaTeX for formula-heavy bo
 
 ## Limits & behavior
 
+- **A lost page stops the conversion.** In each cloud mode, pdf2wiki compares the result with the
+  text of the PDF. A page with more than 50 characters of text and no block in the result is lost.
+  Then pdf2wiki writes no book and names the pages, and the first page is 0. See
+  [troubleshooting](troubleshoot.md#coverage-gate-hard-stop). If the result has no block list,
+  pdf2wiki prints a warning and does not check it.
 - **≤ 200 pages per file** (mineru.net Precision limit). Larger books must be split first — the command
   fails fast with a clear message. It does not truncate silently. **1000 pages/day** at top priority.
 - **Fail fast, loud.** Any API error (bad token, oversized file, parse failure, unreachable) aborts

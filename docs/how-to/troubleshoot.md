@@ -40,7 +40,8 @@ pages can still spike. Completed passes are cached, so re-running resumes.
 ## Coverage gate hard-stop
 
 **Symptom:** `convert` exits with a `CoverageError` that names one or more pages. With
-`--cloud-model merge`, the line starts with `FAILED (mineru.net Cloud merge): FAILED coverage`.
+`--cloud-model merge`, the line starts with `FAILED (mineru.net Cloud merge): FAILED coverage`. With another
+cloud model, it starts with `FAILED (mineru.net Cloud): FAILED coverage`.
 
 **Why:** those pages have real text in the PDF but produced zero extracted blocks — extraction dropped
 them. pdf2wiki [refuses to emit a book with a silent hole](../explanation/how-the-merge-works.md#the-coverage-gate).
@@ -50,9 +51,10 @@ have an unusual text layer. Try the run again, since the fault may be transient.
 [QA-sample](qa-a-conversion.md) around those pages to see what MinerU produces. This gate is a
 feature: it surfaces a real gap, so a book with a hidden gap never ships.
 
-With `--cloud-model merge`, a plain new run uses the cached pipeline pass and fails again in the same
-way. To send the PDF to the cloud again, delete `<out>/<slug>/_cloud_pipeline/` first. This uses
-your page quota again.
+In a cloud mode, a plain new run uses the cached pass and fails again in the same way. To send the
+PDF to the cloud again, delete the folder that the message names, such as
+`<out>/<slug>/_cloud_pipeline/`. This uses your page quota again. The Markdown of the cloud, without
+the lost pages, is in that folder as `full.md`.
 
 ## A cryptic `FileNotFoundError` that mentions `--host`
 

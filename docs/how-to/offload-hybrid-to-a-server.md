@@ -105,3 +105,6 @@ fall back to local hybrid, which would need the GPU you offloaded. Nor does it f
 pipeline-only, which would drop tables, diagrams, and Mermaid. Completed passes are cached under the
 output dir behind `.done` sentinels. Once the server is back, re-run it: the run resumes straight to
 the hybrid pass, with no pipeline re-run.
+
+The message names the server only when MinerU ran and failed. When the cause is local, such as a full
+disk, the message gives only that cause.

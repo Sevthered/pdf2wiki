@@ -11,10 +11,15 @@ All notable changes to this project are documented here. The format is based on
   converted books, an H1 is only a chapter number (`# 13`, then `## Java`), a copy of the title
   (`# 9: Podman as a service`, then `# Podman as a service`) or a comment outside a fence. A new step,
   `heading_repair`, repairs these three shapes before the split. It changes a heading only when the
-  shape is certain, and `phase5` and `batch` print each repair. `--links` still links "chapter 13"
-  to a chapter that lost its number line. They also print a warning for a chapter
-  file with a number as its title, with no text, or with the title of an earlier file. A book with its
-  chapters at H2 and its sidebars at H1 is not repaired yet.
+  shape is certain, and `phase5` and `batch` print each repair. They also print a warning for a chapter
+  file with a number as its title, with no text, or with the title of an earlier file, and for a title
+  that can be a comment. `--links` still links "chapter 13" to a chapter that lost its number line. A
+  book with its chapters at H2 and its sidebars at H1 is not repaired yet.
+- **A local failure of an offloaded hybrid pass does not blame the server (#167).** With
+  `[mineru] hybrid_server_url` set, `convert` added "it must be reachable" and "Fix the server" to each
+  failure of a hybrid pass. A full disk or a PDF that cannot be read is not a problem of the server. Now
+  `convert` adds this text only when MinerU ran and failed: a timeout, an exit code that is not 0, or no
+  result.
 
 ## [0.5.1] - 2026-12-22
 

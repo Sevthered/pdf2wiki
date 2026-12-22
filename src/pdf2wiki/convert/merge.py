@@ -183,6 +183,10 @@ class PassFailed(RuntimeError):
     pass
 
 
+class MinerUFailed(PassFailed):
+    """MinerU ran and gave no result. Only this cause can be the offload server (#167)."""
+
+
 class UnsupportedMinerU(RuntimeError):
     """`why` is the reason alone, so `convert_book` can name the exact install command."""
 
@@ -658,7 +662,7 @@ def run_mineru(
             if proc is not None:
                 with gate.held():  # a stop now must not cut the kill short; it is raised after
                     _kill_group(proc)
-            raise PassFailed(
+            raise MinerUFailed(
                 f"FAILED pass [{tag}] pages {a}-{b}: timed out after {timeout}s (process group killed). "
                 f"log: {log_path} — completed passes are cached; re-run to resume from here."
             ) from e
@@ -680,12 +684,12 @@ def run_mineru(
                         f"Install: {mineru_cli.fix(None)}",
                         why,
                     )
-            raise PassFailed(
+            raise MinerUFailed(
                 f"FAILED pass [{tag}] pages {a}-{b} (exit {rc}). log: {log_path}, output: "
                 f"{new} — completed passes are cached; fix root cause and re-run to resume from here."
             )
     if not _content_lists(new):
-        raise PassFailed(
+        raise MinerUFailed(
             f"FAILED pass [{tag}] pages {a}-{b}: exited 0 but produced no content_list.json. "
             f"log: {log_path}, output: {new}"
         )
@@ -2475,12 +2479,12 @@ def convert_book(
                     cache=cache,
                     say=say,
                 )
-            except PassFailed as e:
-                if not hy_url or not mineru_bin:  # no MinerU at all is not a server problem
+            except MinerUFailed as e:  # a local cause, such as a full disk, is not a server problem
+                if not hy_url:
                     raise
                 # Fail fast, loud: never fall back to local hybrid (assumes the GPU we offloaded
                 # away) or pipeline-only (loses tables/diagrams/Mermaid). Cached passes resume.
-                raise PassFailed(
+                raise MinerUFailed(
                     f"{e}\nhybrid pass was offloaded to server '{hy_shown}' (pages {ra}-{rb}); it must "
                     f"be reachable and serving an OpenAI-compatible MinerU endpoint. Not falling back "
                     f"to local hybrid or pipeline-only. Fix the server and re-run — completed passes "

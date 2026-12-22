@@ -5,8 +5,8 @@
 """Phase 5 post-processing chain — fixed order, each step sees the previous step's output:
 
     illegal_codepoints -> symbol_pua -> caption_unbleed -> lang_retag -> dash_normalize
-                       -> mermaid_repair -> code_unescape -> chapter_split -> xref (opt-in)
-                       -> book_index
+                       -> mermaid_repair -> code_unescape -> heading_repair -> chapter_split
+                       -> xref (opt-in) -> book_index
 
 Order matters: illegal_codepoints runs FIRST because a raw NUL makes the file binary to grep-based
 tooling and is a byte no fence lexer, language detector or splitter below is written to expect — it
@@ -18,7 +18,8 @@ chapter_split as a fake heading, and a dropped symbol silently corrupts prose no
 detect; caption_unbleed removes caption-only junk fences and lifts leading captions so lang_retag
 detects on clean code; lang tags before dash-normalize scopes to code fences; dash/mermaid fixes
 must land before the md is split into chapters; code_unescape strips leftover markdown-punct
-escapes inside code fences last (both merge paths). xref runs on the split files, because a reference and its
+escapes inside code fences last (both merge paths). heading_repair runs right before the split,
+because it removes the H1 lines that are not chapters. xref runs on the split files, because a reference and its
 target are often in different chapters; it runs only when `links` is not "off". Re-run whenever the converter output changes
 upstream — do not reuse stale artifacts.
 """
@@ -33,12 +34,30 @@ from . import (
     chapter_split,
     code_unescape,
     dash_normalize,
+    heading_repair,
     illegal_codepoints,
     lang_retag,
     mermaid_repair,
     symbol_pua,
     xref,
 )
+
+
+def split_lines(report: dict[str, Any]) -> list[str]:
+    """The lines about the chapter headings: what `heading_repair` changed, and each chapter that
+    still looks wrong. `phase5` and `batch` both print them, as they do for `residue_lines`."""
+    out: list[str] = []
+    for kind, what in (
+        ("numbers", "a chapter number alone; the next heading is the title"),
+        ("duplicates", "a copy of the chapter title; removed"),
+        ("comments", "a comment outside a fence, not a chapter; escaped"),
+    ):
+        out += [f"heading {t!r}: {what}" for t in report["heading_repair"][kind]]
+    out += [
+        f"⚠ heading {t!r}: text right below it and spaces at its end; it can be a comment"
+        for t in report["heading_repair"]["unsure"]
+    ]
+    return out + [f"⚠ {s}" for s in report["chapter_split"]["suspects"]]
 
 
 def residue_lines(report: dict[str, Any]) -> list[str]:
@@ -211,16 +230,26 @@ def run_chain(
     meta, meta_from = _book_meta(md_dir, pdf_path)
     if not (meta.isbn and meta.year and meta.publisher):  # the text can fill only these three
         meta = meta.fill(bookmeta.from_text(md))
+    # after `from_text`, which must read the front of the book as the converter wrote it
+    md, headings, chapter_numbers = heading_repair.repair(md)
+    report["heading_repair"] = headings
     blocks, blocks_state = bookmeta.load_blocks(os.path.join(md_dir, "blocks.json"))
 
     # Plan every file first, write after: a split that refuses must leave nothing behind.
     files, bounds = chapter_split.plan(
         md_path, book, out_dir=out_dir, source_name=source_name, text=md, meta=meta, blocks=blocks
     )
+    suspects = chapter_split.suspects(files)
     report["xref"] = None
     if links != "off":
+        chapters = [pf for pf in files if pf.order > 0]  # one for each boundary, in order
+        known = {
+            os.path.basename(pf.path): chapter_numbers[line]
+            for pf, (line, _) in zip(chapters, bounds, strict=True)
+            if line in chapter_numbers
+        }
         linked, report["xref"] = xref.link(
-            {os.path.basename(pf.path): pf.content for pf in files}, links
+            {os.path.basename(pf.path): pf.content for pf in files}, links, known
         )
         for pf in files:
             pf.content = linked[os.path.basename(pf.path)]
@@ -254,6 +283,7 @@ def run_chain(
     report["chapter_split"] = {
         "boundaries": len(bounds),
         "titles": [t for _, t in bounds],
+        "suspects": suspects,  # chapters that do not look like chapters: a person must look
         "files": [f.path for f in files],
         "stale": stale,  # chapter files of an earlier split that this split does not write
         "stale_removed": removed,  # True only with apply=True and prune_stale=True

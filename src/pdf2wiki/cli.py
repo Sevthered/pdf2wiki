@@ -178,7 +178,7 @@ def _cmd_convert(a: argparse.Namespace, cfg: Any) -> int:
 
 
 def _cmd_phase5(a: argparse.Namespace, cfg: Any) -> int:
-    from .phase5 import BookMetaError, residue_lines, run_chain
+    from .phase5 import BookMetaError, residue_lines, run_chain, split_lines
 
     try:
         report = run_chain(
@@ -233,6 +233,8 @@ def _cmd_phase5(a: argparse.Namespace, cfg: Any) -> int:
     print(f"chapter_split: {cs['boundaries']} boundaries")
     for i, t in enumerate(cs["titles"], 1):
         print(f"  {i:2d}. {t}")
+    for line in split_lines(report):
+        print(f"  {line}")
     if cs["stale"]:
         if cs["stale_removed"]:
             verb = "removed"

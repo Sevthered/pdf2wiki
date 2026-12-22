@@ -8,6 +8,17 @@
 > conventions (the AGPL-3.0 text, the FSF GPL FAQ, Red Hat's published commentary). License obligations
 > are fact-specific; consult a qualified attorney for a definitive determination.
 
+> **Correction, 2026-12-22.** This record says that MinerU is licensed AGPL-3.0. That is true only for
+> versions before 3.1.0. Since 3.1.0 (2026-04-17), MinerU has the
+> [MinerU Open Source License](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md):
+> Apache-2.0 with additional terms, for example for very large companies and for online services.
+> pdf2wiki supports MinerU 3.4 to 3.x, so the new license applies to each supported version.
+>
+> **The decision does not change.** The converter stays AGPL-3.0-or-later: it imports PyMuPDF, which is
+> available under AGPL-3.0 or a commercial license. MinerU stays a separate program. The remark below
+> that both programs are "AGPL-compatible" was about the old license, so the separation of the two
+> programs is now the only argument. The rest of this record is the original text.
+
 ## Context and Problem Statement
 
 pdf2wiki drives **MinerU**, which is licensed **AGPL-3.0**, as its conversion engine. It also ships a

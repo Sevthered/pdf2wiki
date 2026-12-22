@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **Code fonts with filler in their width table.** `convert` did not see the code font of some PDFs as
+  monospace, such as `mplus1mn` in *Pro Git*, which Asciidoctor PDF makes. The font has a neutral name,
+  and its width table has a filler value for each unused code. Thus the converter did not take the code
+  indentation from the PDF text layer in the whole book. Now it also measures the glyphs that the page
+  draws. A font is monospace when 16 or more different ASCII glyphs on the page have one width, and no
+  ASCII glyph has only another width. This check does not accept a font with much Chinese, Japanese or
+  Korean text. In a code line with characters that are not ASCII, the width of a column now comes from
+  the ASCII glyphs, so a double-width character does not change the indentation.
+
 ## [0.5.2] - 2026-12-22
 
 ### Fixed

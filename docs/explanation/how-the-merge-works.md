@@ -55,8 +55,10 @@ the two passes split a listing differently or a listing runs over a page break.
 After the merge, the converter takes the **indentation from the PDF text layer** when it can. The
 PDF draws code indentation as space glyphs, or it puts each line at its indented x position. A code
 font is monospace by its name, or when 16 or more of its used glyphs have one width (a Type3 code
-font has no name). The leading width of a line is the drawn spaces plus its x position from the
-left margin of the page, in glyph widths.
+font has no name). The converter looks at the widths that the PDF declares, and also at the ASCII
+glyphs that the page draws, because the declared widths can hold filler for unused codes. The
+check of the drawn glyphs does not accept a font with much Chinese, Japanese or Korean text. The leading width of a line is the drawn
+spaces plus its x position from the left margin of the page, in glyph widths.
 
 A block changes only when each line matches one contiguous run of text-layer lines. The run is on
 the page of the block or on the next page. All such runs must have the same relative nesting, and

@@ -1667,6 +1667,7 @@ def repair_fffd(final: list[dict[str, Any]], lines_at: LinesAt) -> dict[str, int
 MD_ESCAPE = re.compile(r"(?<!\\)\\([$*~_`#@%&!\[\]<>|-])")
 LEGEND = re.compile(r"\s*#[A-Z]\s+\S")  # an annotation legend line under a listing: '#A Tier 1'
 MIN_EQUAL_GLYPHS = 16  # a digits-only subset (page numbers) has equal widths too: not a code font
+MAX_WIDE_SHARE = 0.2  # of the drawn characters: comments in a CJK language, not CJK prose
 
 PoolEntry = tuple[str, int, bool]  # (match key, leading width, leading tab)
 
@@ -1697,16 +1698,68 @@ def equal_widths(widths: Sequence[float]) -> bool:
     return len(used) >= MIN_EQUAL_GLYPHS and max(used) - min(used) <= max(used) * 0.005
 
 
-def _equal_width_fonts(doc: Any, page: Any, say: Callable[[str], None]) -> set[str]:
-    """Span font names, as PyMuPDF gives them, of the page's simple fonts with equal widths.
-    PyMuPDF names a font with no /BaseFont 'Type3 (<xref> 0 R)', and a named font without its
-    subset prefix. A font that cannot be read is said and skipped: the name check still works."""
-    names: set[str] = set()
+def drawn_equal_fonts(raw: dict[str, Any]) -> dict[str, dict[float, float]]:
+    """The fonts whose ASCII glyphs on the page have one advance: span font name -> font size -> the
+    width of a column in pt. The column is the median distance from one ASCII glyph to the next, so
+    it holds the character spacing, which the box of a glyph does not. `raw` is the page as `rawdict` gives it. The /Widths of a font can hold a filler width
+    for each code that the font does not use, and a double-width glyph such as a callout, so a
+    monospace font can look proportional there. A Type0 font has no /Widths. The drawn glyphs show
+    the real advance.
+
+    Each character must have that advance at least once. It can also be drawn at another one: inline
+    code in a justified paragraph can be narrower. A font with much double-width text is not a code
+    font: a CJK body font gives each Latin letter one advance too. Only horizontal lines count: in a
+    turned line, the box of a glyph is not its advance."""
+    drawn: dict[str, list[tuple[str, float]]] = {}
+    steps: dict[str, dict[float, list[float]]] = {}
+    wide: Counter[str] = Counter()
+    for blk in raw["blocks"]:
+        for ln in blk.get("lines", []):
+            if tuple(round(v, 3) for v in ln.get("dir", (1, 0))) != (1, 0):
+                continue
+            for s in ln["spans"]:
+                if s["size"] <= 0:
+                    continue
+                last: float | None = None  # the origin of the glyph before, when it is ASCII
+                for c in s["chars"]:
+                    x, last = last, None
+                    if "!" <= c["c"] <= "~":
+                        last = c["origin"][0]
+                        if x is not None:
+                            sizes = steps.setdefault(s["font"], {})
+                            sizes.setdefault(round(s["size"], 1), []).append(last - x)
+                        w = (c["bbox"][2] - c["bbox"][0]) / s["size"]
+                        drawn.setdefault(s["font"], []).append((c["c"], w))
+                    elif unicodedata.east_asian_width(c["c"]) in ("W", "F"):
+                        wide[s["font"]] += 1
+    out: dict[str, dict[float, float]] = {}
+    for font, glyphs in drawn.items():
+        if wide[font] > MAX_WIDE_SHARE * (wide[font] + len(glyphs)):
+            continue
+        advance = Counter(round(w, 3) for _, w in glyphs).most_common(1)[0][0]
+        equal = {c for c, w in glyphs if abs(w - advance) <= advance * 0.005}
+        if len(equal) >= MIN_EQUAL_GLYPHS and all(c in equal for c, _ in glyphs):
+            sizes = steps.get(font, {})
+            out[font] = {size: sorted(v)[len(v) // 2] for size, v in sizes.items()}
+    return out
+
+
+def _equal_width_fonts(
+    doc: Any, page: Any, say: Callable[[str], None]
+) -> dict[str, dict[float, float]]:
+    """Span font name, as PyMuPDF gives it, of each font of the page with equal widths -> font size
+    -> the width of a column in pt. The widths are the glyphs that the page draws, or the declared
+    /Widths of a simple font (no column width: not measured). PyMuPDF names a font with no /BaseFont
+    'Type3 (<xref> 0 R)', and a named font without its subset prefix. A font that cannot be read is
+    said and skipped: the other checks still work."""
+    import pymupdf
+
+    found: dict[str, dict[float, float]] = {}
     try:
         fonts = page.get_fonts(full=True)
-    except Exception as e:  # said, never hidden: the name check still works for the page
-        say(f"text-layer indent: page fonts unreadable, name check only: {e!r}")
-        return names
+    except Exception as e:  # said, never hidden: the other checks still work for the page
+        say(f"text-layer indent: page fonts unreadable, declared widths not used: {e!r}")
+        fonts = []
     for xref, _ext, _typ, base, *_ in fonts:
         try:
             kind, val = doc.xref_get_key(xref, "Widths")
@@ -1719,8 +1772,14 @@ def _equal_width_fonts(doc: Any, page: Any, say: Callable[[str], None]) -> set[s
             say(f"text-layer indent: font {xref} widths unreadable, skipped: {e!r}")
             continue
         if equal_widths(widths):
-            names.add(base.split("+", 1)[-1] if base else f"Type3 ({xref} 0 R)")
-    return names
+            found[base.split("+", 1)[-1] if base else f"Type3 ({xref} 0 R)"] = {}
+    try:
+        # without the images: to decode them again can take longer than all the rest
+        flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+        found |= drawn_equal_fonts(page.get_text("rawdict", flags=flags))
+    except Exception as e:  # said, never hidden: the other checks still work for the page
+        say(f"text-layer indent: page glyphs unreadable, not used: {e!r}")
+    return found
 
 
 def body_margin(prose_x: Sequence[float], code_x: Sequence[float]) -> float:
@@ -1788,6 +1847,9 @@ def page_mono_lines(
                 ms = next(s for s, m in zip(spans, is_mono, strict=True) if m)
                 mx = ms.get("origin", ms["bbox"])[0]
                 adv = (ms["bbox"][2] - mx) / len(ms["text"]) if len(ms["text"]) > 1 else 0
+                if not ms["text"].isascii():
+                    # a double-width character makes the average more than one column
+                    adv = equal.get(ms["font"], {}).get(round(ms["size"], 1), adv)
                 horizontal = tuple(round(v, 3) for v in ln.get("dir", (1, 0))) == (1, 0)
                 rows.append(
                     (

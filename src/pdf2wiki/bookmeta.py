@@ -454,20 +454,47 @@ def _page(b: dict[str, Any]) -> int | None:
     return page if isinstance(page, int) and not isinstance(page, bool) and page >= 0 else None
 
 
+_RENDERED = ("code", "list", "equation", "chart", "table", "image")  # the types with Markdown text
+
+
 def _heading_pages(blocks: list[dict[str, Any]]) -> list[tuple[str, int]]:
     """(normalized title, 0-based page) for each block that `chapter_split` can make a boundary:
-    a level-1 heading, or a level-2 heading that names an appendix."""
-    from .phase5.chapter_split import APPENDIX_TITLE  # lazy: chapter_split imports this module
+    a level-1 heading, or a level-2 heading that names an appendix.
 
-    out: list[tuple[str, int]] = []
+    `heading_repair.resolve` decides here too, as it does for the Markdown: a chapter number alone
+    and a copy of a title are no chapters. A chapter starts on the page of its number."""
+    from .phase5 import heading_repair  # lazy: chapter_split imports this module
+    from .phase5.chapter_split import APPENDIX_TITLE
+
+    items: list[heading_repair.Item] = []
+    source: list[dict[str, Any]] = []  # item -> block
     for b in blocks:
-        if b.get("type") != "text":
+        kind, level = b.get("type"), b.get("text_level")
+        if kind == "text":
+            first, _, rest = str(b.get("text") or "").partition("\n")
+            if level == 1 or level == 2:
+                items.append(heading_repair.Item(int(level), first.strip()))
+                source.append(b)
+                first = ""
+            if not (first + rest).strip():
+                continue
+            items.append(heading_repair.Item())
+        elif kind in _RENDERED:
+            bare = kind in ("image", "chart") and not b.get(f"{kind}_caption")
+            items.append(heading_repair.Item(image=bare and not b.get("content")))
+        else:
             continue
-        level = b.get("text_level")
-        first = str(b.get("text") or "").split("\n", 1)[0].strip()
-        page = _page(b)
-        if page is not None and (level == 1 or (level == 2 and APPENDIX_TITLE.fullmatch(first))):
-            out.append((_norm(first), page))
+        source.append(b)
+    res = heading_repair.resolve(items)
+    out: list[tuple[str, int]] = []
+    for i, it in enumerate(items):
+        appendix = it.level == 2 and APPENDIX_TITLE.fullmatch(it.title)
+        if i in res.dropped or not (it.level == 1 or i in res.promoted or appendix):
+            continue
+        pages = [_page(source[k]) for k in (*res.numbers.get(i, []), i)]
+        known = [p for p in pages if p is not None]
+        if known:
+            out.append((_norm(it.title), known[0]))
     return out
 
 

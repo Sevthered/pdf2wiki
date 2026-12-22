@@ -1,7 +1,7 @@
 # Phase 5 steps reference
 
-`phase5` runs eight post-processors in a fixed order on a converted `.md`. The first seven transform
-the Markdown string. The eighth splits it into chapter files. Order matters — each step depends on the
+`phase5` runs nine post-processors in a fixed order on a converted `.md`. The first eight transform
+the Markdown string. The ninth splits it into chapter files. Order matters — each step depends on the
 previous one's output. See [post-process and split](../how-to/post-process-and-split.md) for how to run
 it, and [`phase5` in the CLI reference](cli.md#phase5) for flags.
 
@@ -46,9 +46,44 @@ CommonMark's fenced-code rules as far as converter output needs:
 | 5 | `dash_normalize` | md | Inside code fences only, converts a typographic en/em-dash used as a long-flag prefix (`–dev`) to `--` and a U+2212 minus to `-`. | md with correct dashes in code |
 | 6 | `mermaid_repair` | md | Sanitizes ```mermaid``` node labels so the diagram parses — literal `\n` → `<br>`, inner quotes → `'`, inner brackets → `()`, closes unclosed labels, drops orphan brackets. | md with parseable Mermaid |
 | 7 | `code_unescape` | md | Inside code fences only, strips MinerU's markdown-punctuation escapes (`\$ \* \~ \_` `` \` `` `\# \@ \% \& \!`) while preserving real string/regex escapes (`\n \t \d \s \" \\`). | md with clean code fences |
-| 8 | `chapter_split` | md file | Splits at fence-aware H1 boundaries (plus mistagged `## Appendix X.` H2s) into per-chapter files with YAML frontmatter. Adds the book metadata and the PDF page range of each chapter when they are known. See [chapter frontmatter](#chapter-frontmatter). | `00-front-matter.md` + `NN-slug.md` files |
-| 9 | `xref` (opt-in) | the split | Runs only with `--links obsidian` or `--links markdown`. Links "figure 6.2", "listing 4.1", "table 1.3", "section 2.3" and "chapter 5" in the prose to their target in its chapter file, and adds an anchor to each caption. See [cross-references](#cross-references). | linked chapter files |
-| 10 | `book_index` | the split | Writes `<slug>-index.md`, the entry page of the book. It holds the book metadata and one table row per chapter file, with a link and the PDF pages. See [book index](#book-index). | `<slug>-index.md` |
+| 8 | `heading_repair` | md | Repairs three kinds of H1 line that are not chapters: a chapter number alone, a copy of the chapter title, and a comment outside a fence. See [headings that are not chapters](#headings-that-are-not-chapters). | md with one H1 for each chapter |
+| 9 | `chapter_split` | md file | Splits at fence-aware H1 boundaries (plus mistagged `## Appendix X.` H2s) into per-chapter files with YAML frontmatter. Adds the book metadata and the PDF page range of each chapter when they are known. See [chapter frontmatter](#chapter-frontmatter). | `00-front-matter.md` + `NN-slug.md` files |
+| 10 | `xref` (opt-in) | the split | Runs only with `--links obsidian` or `--links markdown`. Links "figure 6.2", "listing 4.1", "table 1.3", "section 2.3" and "chapter 5" in the prose to their target in its chapter file, and adds an anchor to each caption. See [cross-references](#cross-references). | linked chapter files |
+| 11 | `book_index` | the split | Writes `<slug>-index.md`, the entry page of the book. It holds the book metadata and one table row per chapter file, with a link and the PDF pages. See [book index](#book-index). | `<slug>-index.md` |
+
+## Headings that are not chapters
+
+`chapter_split` makes a chapter file from each H1. `heading_repair` runs before it and repairs three
+shapes that converted books have:
+
+| Shape | Example | Repair |
+|---|---|---|
+| A chapter number alone | `# 13`, then `## Java` | The number line goes. The next heading becomes the H1, `# Java`. |
+| A copy of the title | `# 9: Podman as a service`, then `# Podman as a service` | The copy goes. |
+| A comment outside a fence | `# Run OPA for command list` with two or more spaces at its end, then `$ opa` on the next line | The `#` becomes `\#`. |
+
+A number is one to three digits, or a Roman numeral from I to XXXIX. Only empty lines can be between
+the number and the title. An image can also be between a title and its copy. An empty H1 goes too when
+another H1 comes right after it. The number is not in the title or in the name of the file. `--links`
+still links "chapter 13" to the file. The separate `xref` command reads only the chapter files, so it
+cannot.
+
+The page range of the chapter starts on the page of its number.
+
+These shapes stay as they are, because the repair could join two chapters:
+
+- a number with text below it: a book can have chapters with a number only
+- a number before a heading that does not name a chapter: a numbered section such as
+  `## 3.1 First section`, `## This chapter covers`, or a name such as `## Summary` or `## Introduction`
+- a second heading that adds a number: `# Introduction`, then `# 1 Introduction`
+- a part and its first chapter with the same title
+- a line with spaces at its end that has a heading or an image below it, or that is the only H1
+
+`phase5` and `batch` print one line for each repair. They also print a warning for each chapter file
+that does not look like a chapter: its title is only a number, it has no text, or an earlier file has
+the same title. A part page with no text gives no warning. Read these lines before you use the files.
+
+**Limit.** A book that has its chapters at H2 and its sidebars at H1 is not repaired.
 
 ## Chapter frontmatter
 
@@ -342,4 +377,5 @@ first pass correctly skipped.
 
 `lang_retag` runs before `dash_normalize` and `code_unescape`, which scope their edits to code fences.
 `mermaid_repair` runs before the split, so that diagrams are fixed while still in one document.
-`chapter_split` runs last, because the other seven must land before the Markdown is cut into files.
+`heading_repair` runs right before the split, because each H1 that stays becomes a chapter file.
+`chapter_split` runs last, because the other eight must land before the Markdown is cut into files.

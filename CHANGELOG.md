@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **H1 lines that are not chapters (#180).** `phase5` made a chapter file from each H1 line. In some
+  converted books, an H1 is only a chapter number (`# 13`, then `## Java`), a copy of the title
+  (`# 9: Podman as a service`, then `# Podman as a service`) or a comment outside a fence. A new step,
+  `heading_repair`, repairs these three shapes before the split. It changes a heading only when the
+  shape is certain, and `phase5` and `batch` print each repair. `--links` still links "chapter 13"
+  to a chapter that lost its number line. They also print a warning for a chapter
+  file with a number as its title, with no text, or with the title of an earlier file. A book with its
+  chapters at H2 and its sidebars at H1 is not repaired yet.
+
 ## [0.5.1] - 2026-12-22
 
 ### Security

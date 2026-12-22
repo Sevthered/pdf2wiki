@@ -421,12 +421,16 @@ def _protected(line: str) -> list[tuple[int, int]]:
     return spans
 
 
-def link(files: dict[str, str], style: str) -> tuple[dict[str, str], dict[str, Any]]:
+def link(
+    files: dict[str, str], style: str, chapter_numbers: dict[str, str] | None = None
+) -> tuple[dict[str, str], dict[str, Any]]:
     """Link the cross-references across the chapter files of ONE book.
 
     `files` maps a file name (as a link names it, relative to the other files) to its text, with LF
     line ends, as Python's text mode reads a file. Returns
     the new texts, in the same order, and a report with counts per kind and the changed file names.
+    `chapter_numbers` maps a file name to a chapter number that is not in its H1, because the book had
+    the number in a heading of its own (see `heading_repair`).
     """
     if style not in STYLES:
         raise ValueError(f"unknown link style {style!r}; use one of {', '.join(STYLES)}")
@@ -447,7 +451,8 @@ def link(files: dict[str, str], style: str) -> tuple[dict[str, str], dict[str, A
         ts, h1 = _targets(f)
         for t in ts:
             found.setdefault((t.kind, t.key, _scope(t.kind, t.key, t.file)), []).append(t)
-        n = _chapter_number(ts, h1)
+        n = (chapter_numbers or {}).get(f.name)
+        n = _key(n) if n else _chapter_number(ts, h1)
         if n is not None:
             numbers.setdefault(n, []).append(f.name)
             report["chapters"][f.name] = int(n)

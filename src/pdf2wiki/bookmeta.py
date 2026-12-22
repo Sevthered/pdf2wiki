@@ -456,18 +456,33 @@ def _page(b: dict[str, Any]) -> int | None:
 
 def _heading_pages(blocks: list[dict[str, Any]]) -> list[tuple[str, int]]:
     """(normalized title, 0-based page) for each block that `chapter_split` can make a boundary:
-    a level-1 heading, or a level-2 heading that names an appendix."""
-    from .phase5.chapter_split import APPENDIX_TITLE  # lazy: chapter_split imports this module
+    a level-1 heading, or a level-2 heading that names an appendix.
 
-    out: list[tuple[str, int]] = []
+    The blocks are rendered as `convert` renders them, and `heading_repair` reads that text as it
+    reads the book. Thus a chapter number alone, a copy of a title and a comment are no chapters
+    here too. A chapter starts on the page of its number."""
+    from .convert.block import Block  # lazy: `convert.merge` imports this module
+    from .convert.merge import render
+    from .phase5 import heading_repair
+    from .phase5.chapter_split import APPENDIX_TITLE
+
+    lines: list[str] = []
+    source: list[dict[str, Any]] = []  # line -> block
     for b in blocks:
-        if b.get("type") != "text":
-            continue
-        level = b.get("text_level")
-        first = str(b.get("text") or "").split("\n", 1)[0].strip()
-        page = _page(b)
-        if page is not None and (level == 1 or (level == 2 and APPENDIX_TITLE.fullmatch(first))):
-            out.append((_norm(first), page))
+        try:
+            text = render(Block.from_dict(b))
+        except (AttributeError, TypeError, ValueError):  # a damaged block names no chapter
+            text = ""
+        for ln in (*text.split("\n"), ""):  # an empty line after each block, as in the book
+            lines.append(ln)
+            source.append(b)
+    out: list[tuple[str, int]] = []
+    for title, level, at, start in heading_repair.chapter_starts("\n".join(lines)):
+        page = _page(source[start])
+        if page is None:
+            page = _page(source[at])
+        if page is not None and (level == 1 or APPENDIX_TITLE.fullmatch(title)):
+            out.append((_norm(title), page))
     return out
 
 

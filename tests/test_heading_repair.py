@@ -80,6 +80,9 @@ def test_a_number_alone_gives_its_place_to_the_next_heading(md, want):
         "# 3\n\n# 3.1 First section\n\ntext\n",  # the same at level 1
         "# 3\n\n## This chapter covers\n\ntext\n",
         "# 3\n\n# This chapter covers\n\ntext\n",
+        "# 5\n\n## 1. Setup\n\ntext\n\n## 2. Usage\n\ntext\n",  # a section with its own number
+        "# 2\n\n# 5: Pods\n\ntext\n",
+        "# 1: Basics\n\n# 1\n\ntext\n",  # a part, then a chapter that lost its title
         "# 5\n\n## Summary\n\ntext\n",  # a name that sections have in each chapter
         "# 12\n\n## 12-1 Foo\n\ntext\n",
         "# Intro\n\ntext\n\n# \n\n## Setup\n\ntext\n",  # an empty H1 never was a chapter
@@ -91,6 +94,8 @@ def test_a_number_alone_gives_its_place_to_the_next_heading(md, want):
         "```\n# 13\n\n# Java\n```\n",
         "# 13\n",
         "# 13\n\n# \n",
+        "# 13\n\n#\tJava\n\ntext\n",  # `chapter_split` needs a space after the `#`
+        "# 13\n\n# IV\n\ntext\n",
         "# IV\n\n# 13\n\ntext\n",  # a part, then a chapter with a number only
     ],
 )
@@ -151,8 +156,13 @@ def test_a_heading_that_is_not_a_copy_stays(md):
 
 
 def test_a_copied_number_does_not_promote_the_next_section():
-    md = "# 5: Pods\n\n# 5\n\n## Setup\n\ntext\n"
-    assert titles(md) == ["5: Pods"]
+    # `# 5` can be a copy, or a chapter that lost its title: it stays, and `suspects` warns about it
+    assert unchanged("# 5: Pods\n\n# 5\n\n## Setup\n\ntext\n")
+    assert unchanged("# 5: Pods\n\n![](images/a.jpg)\n\n# 5\n\n## Setup\n\ntext\n")
+
+
+def test_a_copied_number_goes_when_the_copied_title_follows():
+    assert titles("# 5: Pods\n\n# 5\n\n# Pods\n\ntext\n") == ["5: Pods"]
 
 
 # --- a comment outside a fence ---
@@ -180,8 +190,11 @@ def test_an_h1_with_a_hard_break_is_a_comment(after):
         "# Title  \n\ntext\n",  # spaces at the end, but the block ends here
         "# Title \ntext\n",  # one space is not a hard break
         "# Title  ",
-        "# Chapter 1  \n# Intro\n\ntext\n",  # the next line is a heading or an image
-        "# Chapter 1  \n![](images/a.jpg)\n\n# Chapter 2\n",
+        "# Databases  \n# Queues\n\ntext\n",  # the next line is a heading or an image
+        "# Databases  \n![](images/a.jpg)\n\n# Queues\n",
+        "# Intro\n\ntext\n\n# Chapter 2: Databases  \nJane Doe\n\ntext\n",  # it has a label
+        "# Intro\n\ntext\n\n# 2. Databases  \nJane Doe\n\ntext\n",
+        "# Intro\n\ntext\n\n# Part Two  \nJane Doe\n\ntext\n",
         "# Only Title  \nBy Me\n\ntext\n",  # the only H1: with no H1, the split fails
         "```\n# comment   \n$ opa\n```\n",
     ],
@@ -200,7 +213,7 @@ def test_a_comment_of_two_lines():
 # --- properties ---
 _LINE = st.sampled_from(
     """
-|text|# 1|# 13|# IV|# |#|# Java|## Java|# 1: Java|# Java  |# Appendix C|# C: Java|## 3.1 X
+|text|#\tJava|## 1. Java|# 1|# 13|# IV|# |#|# Java|## Java|# 1: Java|# Java  |# Appendix C|# C: Java|## 3.1 X
 ![](a.jpg)|```|$ opa|## 2|# Part I|""".replace("\n", "|").split("|")
 )
 
@@ -216,6 +229,11 @@ def test_the_repair_is_idempotent_and_keeps_all_text(lines):
     assert [
         ln for ln in fixed.split("\n") if ln.strip() and not ln.startswith(("#", "\\#"))
     ] == body
+    # `bookmeta` sees the same chapters
+    starts = [t for t, level, _, _ in heading_repair.chapter_starts(md) if level == 1]
+    assert [t for _, t in chapter_split.find_boundaries(fixed.split("\n")) if t] == [
+        t for t in starts if t
+    ]
     before = chapter_split.find_boundaries(lines)
     if before:  # a book that could be split can still be split
         assert chapter_split.find_boundaries(fixed.split("\n"))
@@ -258,6 +276,27 @@ _END = {"type": "text", "abs_page": 9, "text": "end"}
             ],
             {"5": (1, 6), "Setup": (7, 10)},
         ),
+        (  # a table that `convert` writes nothing for is not between the number and the title
+            [
+                _head(0, 1, "Arrays"),
+                _head(4, 1, "13"),
+                {"type": "table", "abs_page": 4, "table_body": ""},
+                _head(4, 2, "Java"),
+            ],
+            {"Arrays": (1, 4), "Java": (5, 10)},
+        ),
+        (  # a comment in the text of the book is no heading, also when a chapter has its words
+            [
+                _head(0, 1, "Arrays"),
+                {"type": "text", "abs_page": 2, "text": "# Run it   \n$ opa"},
+                _head(5, 1, "Run it"),
+            ],
+            {"Arrays": (1, 5), "Run it": (6, 10)},
+        ),
+        (  # a damaged block names no chapter
+            [_head(0, 1, "Arrays"), {"type": "list", "abs_page": 1, "list_items": 7}],
+            {"Arrays": (1, 10)},
+        ),
     ],
 )
 def test_the_page_ranges_follow_the_repair(blocks, want):
@@ -272,7 +311,30 @@ def test_a_copy_does_not_take_the_page_of_a_later_chapter_with_the_same_title():
     assert ranges == [(1, 3), (4, 6), (7, 10)]
 
 
+# --- metadata ---
+def test_the_front_of_the_book_is_read_before_the_repair(tmp_path):
+    md = "# T\n\ntext\n\n# Published by Packt Publishing Ltd.  \nLivery Place\n\ntext\n"
+    assert _report(tmp_path, md)["book_index"]["meta"]["publisher"] == "Packt Publishing Ltd."
+
+
 # --- links ---
+@pytest.mark.parametrize(
+    ("md", "want"),
+    [
+        # another number before a title that has its own: both stay
+        ("# 2\n\n# 5: Pods\n\ntext\n\n# End\n\nSee chapter 5.\n", "See [chapter 5](02-5-pods.md)."),
+        # a part and its first chapter both have the number 1: no link, not a wrong link
+        ("# 1: Basics\n\n# 1\n\n# Pods\n\ntext\n\n# End\n\nSee chapter 1.\n", "See chapter 1."),
+    ],
+)
+def test_a_reference_never_links_to_the_wrong_chapter(tmp_path, md, want):
+    p = tmp_path / "book.md"
+    p.write_text(md, encoding="utf-8")
+    out = tmp_path / "ch"
+    run_chain(str(p), book="demo", out_dir=str(out), apply=True, links="markdown")
+    assert want in (out / "03-end.md").read_text(encoding="utf-8")
+
+
 def test_a_reference_to_the_number_of_a_repaired_chapter_still_links(tmp_path):
     p = tmp_path / "book.md"
     p.write_text(

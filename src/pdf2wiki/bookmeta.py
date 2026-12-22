@@ -454,47 +454,35 @@ def _page(b: dict[str, Any]) -> int | None:
     return page if isinstance(page, int) and not isinstance(page, bool) and page >= 0 else None
 
 
-_RENDERED = ("code", "list", "equation", "chart", "table", "image")  # the types with Markdown text
-
-
 def _heading_pages(blocks: list[dict[str, Any]]) -> list[tuple[str, int]]:
     """(normalized title, 0-based page) for each block that `chapter_split` can make a boundary:
     a level-1 heading, or a level-2 heading that names an appendix.
 
-    `heading_repair.resolve` decides here too, as it does for the Markdown: a chapter number alone
-    and a copy of a title are no chapters. A chapter starts on the page of its number."""
-    from .phase5 import heading_repair  # lazy: chapter_split imports this module
+    The blocks are rendered as `convert` renders them, and `heading_repair` reads that text as it
+    reads the book. Thus a chapter number alone, a copy of a title and a comment are no chapters
+    here too. A chapter starts on the page of its number."""
+    from .convert.block import Block  # lazy: `convert.merge` imports this module
+    from .convert.merge import render
+    from .phase5 import heading_repair
     from .phase5.chapter_split import APPENDIX_TITLE
 
-    items: list[heading_repair.Item] = []
-    source: list[dict[str, Any]] = []  # item -> block
+    lines: list[str] = []
+    source: list[dict[str, Any]] = []  # line -> block
     for b in blocks:
-        kind, level = b.get("type"), b.get("text_level")
-        if kind == "text":
-            first, _, rest = str(b.get("text") or "").partition("\n")
-            if level == 1 or level == 2:
-                items.append(heading_repair.Item(int(level), first.strip()))
-                source.append(b)
-                first = ""
-            if not (first + rest).strip():
-                continue
-            items.append(heading_repair.Item())
-        elif kind in _RENDERED:
-            bare = kind in ("image", "chart") and not b.get(f"{kind}_caption")
-            items.append(heading_repair.Item(image=bare and not b.get("content")))
-        else:
-            continue
-        source.append(b)
-    res = heading_repair.resolve(items)
+        try:
+            text = render(Block.from_dict(b))
+        except (AttributeError, TypeError, ValueError):  # a damaged block names no chapter
+            text = ""
+        for ln in (*text.split("\n"), ""):  # an empty line after each block, as in the book
+            lines.append(ln)
+            source.append(b)
     out: list[tuple[str, int]] = []
-    for i, it in enumerate(items):
-        appendix = it.level == 2 and APPENDIX_TITLE.fullmatch(it.title)
-        if i in res.dropped or not (it.level == 1 or i in res.promoted or appendix):
-            continue
-        pages = [_page(source[k]) for k in (*res.numbers.get(i, []), i)]
-        known = [p for p in pages if p is not None]
-        if known:
-            out.append((_norm(it.title), known[0]))
+    for title, level, at, start in heading_repair.chapter_starts("\n".join(lines)):
+        page = _page(source[start])
+        if page is None:
+            page = _page(source[at])
+        if page is not None and (level == 1 or APPENDIX_TITLE.fullmatch(title)):
+            out.append((_norm(title), page))
     return out
 
 

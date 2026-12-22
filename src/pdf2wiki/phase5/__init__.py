@@ -222,13 +222,13 @@ def run_chain(
     md, unescapes = code_unescape.unescape(md)
     report["code_unescape"] = {"fixes": len(unescapes)}
 
-    md, headings, chapter_numbers = heading_repair.repair(md)
-    report["heading_repair"] = headings
-
     md_dir = os.path.dirname(md_path) or "."
     meta, meta_from = _book_meta(md_dir, pdf_path)
     if not (meta.isbn and meta.year and meta.publisher):  # the text can fill only these three
         meta = meta.fill(bookmeta.from_text(md))
+    # after `from_text`, which must read the front of the book as the converter wrote it
+    md, headings, chapter_numbers = heading_repair.repair(md)
+    report["heading_repair"] = headings
     blocks, blocks_state = bookmeta.load_blocks(os.path.join(md_dir, "blocks.json"))
 
     # Plan every file first, write after: a split that refuses must leave nothing behind.

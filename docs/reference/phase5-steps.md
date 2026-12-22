@@ -76,8 +76,10 @@ These shapes stay as they are, because the repair could join two chapters:
 - a number before a heading that does not name a chapter: a numbered section such as
   `## 3.1 First section`, `## This chapter covers`, or a name such as `## Summary` or `## Introduction`
 - a second heading that adds a number: `# Introduction`, then `# 1 Introduction`
-- a part and its first chapter with the same title
-- a line with spaces at its end that has a heading or an image below it, or that is the only H1
+- a number before a heading that has another number, such as `# 5`, then `## 1. Setup`
+- a part and its first chapter with the same title or the same number
+- a line with spaces at its end that starts with a chapter number or with `Chapter`, `Appendix` or
+  `Part`, that has a heading or an image below it, or that is the only H1
 
 `phase5` and `batch` print one line for each repair. They also print a warning for each chapter file
 that does not look like a chapter: its title is only a number, it has no text, or an earlier file has

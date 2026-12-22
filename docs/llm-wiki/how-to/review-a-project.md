@@ -28,7 +28,8 @@ The skill runs in phases and tells you the detected scope before it does the exp
    from the vault pages (must-haves, common mistakes, anti-patterns). Each item cites a
    `[[Page-Name]]`. It starts from the domain page. A domain that gets no checklist item gets no
    reviewer, and the report lists it as not covered.
-3. **Review** — parallel read-only agents compare your code against each checklist item.
+3. **Review** — parallel `knowledge-reviewer` agents, which can only read, compare your code against
+   each checklist item.
 4. **Verify and rank** — the skill drops a finding that has no `file:line` or no `[[Page-Name]]`.
    It drops a finding that shows only an outdated practice for the era of the book (the `year`
    field). It keeps the finding if the principle is still correct. If it is not sure, it checks
@@ -67,9 +68,9 @@ Respect the trust markers a finding may carry — a finding based on a `[!warnin
 
 ## Go deeper
 
-Say "thorough" or "deep" to add a second, adversarial pass. In this pass, one agent for each 🔴/🟠
-finding tries to prove it wrong against the code and the vault page. A finding that fails the check
-does not go into the report.
+Say "thorough" or "deep" to add a second, adversarial pass. In this pass, one `knowledge-reviewer` agent
+for each 🔴/🟠 finding tries to prove it wrong against the code and the vault page. A finding that fails
+the check does not go into the report.
 
 ## After the report
 

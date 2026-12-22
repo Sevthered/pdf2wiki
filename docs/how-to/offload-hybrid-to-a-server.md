@@ -67,7 +67,9 @@ The pipeline pass runs locally. The hybrid pass calls the server (`hybrid-http-c
 appends the OpenAI path itself — pass the **base** URL (`http://host:30000`), not `/v1/...`. `--effort`
 and image analysis are preserved, so Mermaid and chart transcription still work.
 
-You can also set it in [config](../reference/configuration.md) instead of the flag:
+You can also set it in your user [config](../reference/configuration.md),
+`~/.config/pdf2wiki/config.toml`, instead of the flag. The project file `./pdf2wiki.toml` cannot
+set it:
 
 ```toml
 [mineru]
@@ -86,6 +88,15 @@ pdf2wiki convert book.pdf --name my-book --hybrid-server-url http://localhost:30
 ```
 
 Otherwise front the server with a reverse proxy that adds auth, on a trusted network only.
+
+If the URL holds a password or a key, pdf2wiki does not print it. Its messages and the `.done` file show
+only the scheme, the host and the port.
+
+But pdf2wiki gives the full URL to MinerU as an argument of its command. While the pass runs, other users
+of the same computer can see it in the list of processes. MinerU can also write it to its own log,
+`hy_*.log`. On a shared computer, use the SSH tunnel. Your shell can keep a URL from the command line in
+its history, so put such a URL in your user config, `~/.config/pdf2wiki/config.toml`. Do not put it in a
+`pdf2wiki.toml` that you can commit.
 
 ## If the server is unreachable
 

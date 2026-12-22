@@ -720,8 +720,8 @@ def test_lenient_load_keeps_valid_files(tmp_path):
 def test_lenient_load_skips_non_table_and_bad_bytes(tmp_path):
     from pdf2wiki.config import load_config
 
-    (tmp_path / "pdf2wiki.toml").write_text('mineru = 1\n[remote]\nhost = "box"\n')
-    assert load_config(strict=False).remote.host == "box"
+    (tmp_path / "pdf2wiki.toml").write_text("mineru = 1\n[convert]\ntimeout = 60\n")
+    assert load_config(strict=False).convert.timeout == 60
     from pdf2wiki.config import ConfigError
 
     with pytest.raises(ConfigError, match=r"\[mineru\] must be a table"):
@@ -1264,7 +1264,7 @@ def test_doctor_runs_no_subprocess_for_an_option_host(monkeypatch):
 
     monkeypatch.setattr(doctor, "_run", boom)
     cfg = Config()
-    cfg.remote.host = EVIL  # as a cloned repo's pdf2wiki.toml could set it
+    cfg.remote.host = EVIL  # as a --config file could set it
     checks = run_checks(cfg)
     c = one(checks, "ssh")
     assert c.status == FAIL and c.fix and "invalid ssh host" in c.detail
@@ -1273,8 +1273,11 @@ def test_doctor_runs_no_subprocess_for_an_option_host(monkeypatch):
 
 
 def test_cli_doctor_rejects_the_option_host_end_to_end(tmp_path, capsys):
-    (tmp_path / "pdf2wiki.toml").write_text(f'[remote]\nhost = "{EVIL}"\n')
-    assert cli.main(["doctor"]) == 1  # the autouse guard fails the test if any subprocess runs
+    p = tmp_path / "my.toml"
+    p.write_text(f'[remote]\nhost = "{EVIL}"\n')
+    assert (
+        cli.main(["--config", str(p), "doctor"]) == 1
+    )  # the autouse guard fails the test if any subprocess runs
     assert "invalid ssh host" in capsys.readouterr().out
 
 
@@ -1375,3 +1378,63 @@ def test_the_config_link_styles_are_the_linker_styles():
     from pdf2wiki.phase5 import xref
 
     assert ("off", *xref.STYLES) == LINK_STYLES
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "user:HUNTER2@gpu",
+        "https://user:HUNTER2@gpu:port",
+        "https://user:p/HUNTER2@gpu",
+        "https://HUNTER2/x@gpu",
+        "https://HUNTER2%40gpu",
+        "https://u:HUNTER2@[x",
+    ],
+)
+def test_doctor_keeps_the_credentials_of_the_hybrid_server_out(monkeypatch, tmp_path, url):
+    def refuse(addr, timeout):
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(doctor.socket, "create_connection", refuse)
+    cfg = cfg_in(tmp_path)
+    cfg.mineru.hybrid_server_url = url
+    c = one([c for c in run_checks(cfg) if c.group == "hybrid server"], "tcp")
+    assert c.status == FAIL and c.fix
+    assert "hunter2" not in (c.detail + c.fix).lower()
+
+
+@pytest.mark.parametrize(
+    "url", ["https://gpu.example/@team/v1", "https://gpu.example/v1?user=a@b.c"]
+)
+def test_doctor_still_probes_a_url_with_an_at_sign_in_the_path(monkeypatch, url):
+    seen = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr(
+        doctor.socket, "create_connection", lambda addr, timeout: seen.append(addr) or Connection()
+    )
+    assert doctor.check_hybrid_server(url).status == OK and seen == [("gpu.example", 443)]
+
+
+@pytest.mark.parametrize("form", ["{o} {u}", "{o}={u}"])
+@pytest.mark.parametrize("password", ["HUNTER2", "HUNTER2=x"])
+def test_an_unknown_option_does_not_print_a_url(capsys, form, password):
+    # `doctor` and `batch` do not have this option, and argparse repeats what it does not know
+    args = form.format(o="--hybrid-server-url", u=f"https://user:{password}@gpu").split()
+    with pytest.raises(SystemExit) as e:
+        cli.main(["doctor", *args])
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and "HUNTER2" not in err
+    assert "unrecognized arguments: --hybrid-server-url" in err
+
+
+def test_an_unknown_argument_is_still_named(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["doctor", "--jsn", "extra"])
+    assert "unrecognized arguments: --jsn extra" in capsys.readouterr().err

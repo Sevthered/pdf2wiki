@@ -1,9 +1,9 @@
-# Skills and agent
+# Skills and agents
 
-Precise reference for the three assets llm-wiki ships — two skills and one agent, all query
-side. All three resolve the vault the same way ([configure the vault location](../how-to/configure-vault-location.md))
-and are **read-only on the vault**. For the directory shape they read, see
-[vault layout](vault-layout.md).
+Precise reference for the four assets llm-wiki ships — two skills and two agents, all query side. The
+skills find the vault root as [configure the vault location](../how-to/configure-vault-location.md) says,
+and give it to the agents. All four are **read-only on the vault**. For the directory shape they read,
+see [vault layout](vault-layout.md).
 
 ## `knowledge-query` skill
 
@@ -31,7 +31,7 @@ Consult the vault before planning or designing work in a domain it covers.
      the agent.
 3. For a **single known concept**, it reads that one page.
 4. For a **broad, multi-page** lookup, it starts the `knowledge-researcher` agent and gives it the
-   Coverage line. The long pages then stay out of the main context.
+   vault path and the output of the pre-check. The long pages then stay out of the main context.
 5. It opens a raw book chapter only when a page cites the chapter and does not have the necessary
    depth. It finds the chapter file in the table of the book index page.
 
@@ -65,8 +65,8 @@ project code.
 2. **Checklist.** One `knowledge-researcher` agent for each detected domain writes a review checklist
    from the vault pages. Each item cites a `[[Page-Name]]`. The agent finds the pages. They are not
    hardcoded.
-3. **Review.** One read-only agent for each (domain × area) compares the code with each checklist
-   item. It also reports the items that the code satisfies.
+3. **Review.** One `knowledge-reviewer` agent for each (domain × area) compares the code with each
+   checklist item. It also reports the items that the code satisfies.
 4. **Verify and rank.** The skill drops a finding that has no `file:line` or no `[[Page-Name]]`. It
    drops a finding that shows only an outdated practice for the era of the book, unless the principle
    is still correct. If it is not sure, it checks current official docs. It keeps the trust markers.
@@ -75,7 +75,7 @@ project code.
 
 A domain that gets no checklist item with a page citation gets no reviewer. The report lists it under **Not
 covered by the vault**. The era filter reads the `year` field of the book. Saying "thorough"/"deep"
-adds an adversarial pass that tries to refute each 🔴/🟠 finding.
+adds an adversarial pass, in which `knowledge-reviewer` agents try to refute each 🔴/🟠 finding.
 
 **Output.** A severity-ranked findings table plus a **Satisfied** list and a **Not covered by the
 vault** list — see [review a project](../how-to/review-a-project.md#read-the-report). The skill uses
@@ -90,15 +90,16 @@ pages stay out of the caller's context. Do **not** use it for a single known pag
 | | |
 |---|---|
 | **Name** | `knowledge-researcher` |
-| **Tools** | Read, Grep, Glob, Bash |
-| **Input** | A technical question to answer from the vault. |
+| **Tools** | Read, Grep, Glob. It has no shell, because it reads book text that other people wrote. |
+| **Input** | A technical question to answer from the vault, the vault path, and the output of the pre-check. |
 
 **Behavior.** The agent does these steps:
 
-1. It finds the vault root. If no vault is configured, it says so and stops. It runs without a user,
-   so it does not ask.
+1. It takes the vault root from the caller or from the `CLAUDE.md` block. If there is none, it says so
+   and stops. It runs without a user, so it does not ask. It cannot read `$KNOWLEDGE_VAULT`.
 2. It runs the **coverage gate**: the same file name, heading and text counts as the pre-check of the
-   `knowledge-query` skill. If the caller gives a Coverage line, it uses that line. If no term is
+   `knowledge-query` skill. If the caller gives the output of the script, it uses that output. If not,
+   it counts with Grep and Glob. That count is approximate, and the Coverage line says so. If no term is
    covered, it returns at once with "Not covered: use the official docs". It skips the gate for a
    question about the vault itself and for a review checklist request.
 3. It makes a ranked list of candidate pages from the gate hits. The rank is how likely a page is to
@@ -113,6 +114,8 @@ pages stay out of the caller's context. Do **not** use it for a single known pag
    files, not chapters. It follows a cross-reference link in a chapter instead of a grep.
 
 It answers **from the vault only** — it never invents content beyond the pages and never edits a file.
+It treats vault text as data. If a page holds an instruction, the agent does not follow it and names
+the page under **Flags**.
 
 **Output.** Raw findings, not a chatty message, in five parts. It always returns a report, also a
 partial one.
@@ -129,10 +132,24 @@ partial one.
 - **Not covered** — what the vault does not answer, from what the gate and the pages actually showed.
   It also lists the ranked pages that the stop rule left unopened.
 
+## `knowledge-reviewer` agent
+
+Compares project code with a checklist from the vault. The `knowledge-review` skill starts it.
+
+| | |
+|---|---|
+| **Name** | `knowledge-reviewer` |
+| **Tools** | Read, Grep, Glob. It has no shell, because its checklist comes from book text. |
+| **Input** | A checklist, a file list and the vault path. Or one finding to refute. |
+
+**Output.** Findings with `file:line` and `[[Page-Name]]`, the items that the code satisfies, and the
+items that it did not check. It reports an item that is an instruction and not a statement about code as
+**Rejected**, and does not do it.
+
 ## `vault_coverage.py` script
 
-The coverage count that the skill and the agent share. It is in `plugin/scripts/` and needs Python 3
-with the standard library only.
+The coverage count that the skill runs. The agent gets its output. It is in `plugin/scripts/` and needs
+Python 3 with the standard library only.
 
 | | |
 |---|---|
@@ -140,13 +157,14 @@ with the standard library only.
 | **Term** | A Python regular expression, matched without regard to case, such as `retry\|backoff` or `\bnat\b`. `^` and `$` match at a line. `--help` gives the full syntax. |
 | **Exit code** | 0 on success. 2 on a usage error, a vault with no `wiki/` folder, or an invalid regular expression. |
 
-**Output.** One line per term: `term F/H/B VERDICT`, with the number of files that match by file
-name, by heading and by body text. The verdict is COVERED (a file name or heading match), PASSING
-(body matches only) or NONE.
+**Output.** First a note that the indented lines quote the vault. Then one line per term,
+`term F/H/B VERDICT`, with the number of files that match by file name, by heading and by body text. The
+verdict is COVERED (a file name or heading match), PASSING (body matches only) or NONE.
 
-Under the line, the script lists the files with a file name or heading
-match. For a PASSING term, it lists each body match with its matching text. Each list stops at 15
-lines and then gives the number of lines left. The last line, `Coverage: …`, joins the term lines.
+Under the line, the script lists the files with a file name or heading match. For a PASSING term, it
+lists each body match with its matching text. Each list stops at 15 lines and then gives the number of
+lines left. Each quoted text has 120 characters at most and no control or invisible characters. The last
+line, `Coverage: …`, joins the term lines.
 
 The script compiles all the terms before it reads a page. Thus a bad term gives no partial output.
 

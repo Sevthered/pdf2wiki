@@ -182,7 +182,7 @@ def test_hybrid_offload_switches_backend_and_keeps_effort(tmp_path, monkeypatch)
     assert hy["backend"] == "hybrid-http-client"
     assert "-u" in hy["extra"] and "http://box:8000/v1" in hy["extra"]
     assert hy["extra"][hy["extra"].index("--effort") + 1] == "high"
-    assert "offloaded to remote MinerU server: http://box:8000/v1" in log
+    assert "offloaded to remote MinerU server: http://box:8000\n" in log  # the origin only
 
 
 def test_offloaded_hybrid_failure_never_falls_back_to_local(tmp_path, monkeypatch):
@@ -199,7 +199,7 @@ def test_offloaded_hybrid_failure_never_falls_back_to_local(tmp_path, monkeypatc
     ok, log = convert_book(pdf, "slug", str(tmp_path / "out"), cfg=cfg)
 
     assert ok is False
-    assert "Not falling back" in log and "http://box:8000/v1" in log
+    assert "Not falling back" in log and "server 'http://box:8000'" in log
     assert len([c for c in calls if c["pass"] == "hybrid"]) == 1  # no second, local, attempt
     assert not (tmp_path / "out" / "slug" / "slug.md").exists()
 
@@ -454,3 +454,47 @@ def test_convert_book_repairs_fffd_and_splits_parts(tmp_path, monkeypatch):
     h1 = [ln for ln in md.split("\n") if ln.startswith("# ")]
     assert h1 == ["# Part 1 Basics", "# 1 Start here", "# 2 Types", "# Part 2 More"], h1
     assert "U+FFFD repair: {'blocks': 1, 'fixed': 1, 'left': 0" in log
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("https://user:HUNTER2@gpu.example/v1", "https://gpu.example"),
+        ("https://HUNTER2@gpu.example:8443", "https://gpu.example:8443"),  # a bare token
+        ("https://gpu.example/v1?key=HUNTER2", "https://gpu.example"),
+        ("https://gpu.example/HUNTER2/v1", "https://gpu.example"),
+        ("user:HUNTER2@gpu.example:30000", "gpu.example:30000"),  # no scheme
+        ("https://user:p/HUNTER2@gpu.example", "<url>"),  # a password that is not escaped
+        ("https://HUNTER2/x@gpu.example", "<url>"),
+        ("https://HUNTER2%40gpu.example", "<url>"),  # the separator is escaped too
+        ("https://user:HUNTER2@[bad", "<url>"),
+    ],
+)
+@pytest.mark.parametrize("exit_code", [0, 1], ids=["empty", "failed"])
+def test_the_credentials_of_the_hybrid_server_stay_out_of_the_log(
+    tmp_path, monkeypatch, capsys, url, shown, exit_code
+):
+    argv = tmp_path / "ARGV"
+    tool = tmp_path / "mineru"
+    tool.write_text(  # the pipeline pass works, and the hybrid pass gives no result
+        f"""#!/bin/sh
+if [ "$1" = "--version" ]; then echo "mineru, version 3.4.2"; exit 0; fi
+echo "$*" >> "{argv}"
+case "$*" in *hybrid-http-client*) exit {exit_code} ;; esac
+out=""; prev=""
+for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+mkdir -p "$out/x/txt"
+echo '[{{"type":"table","table_body":"<table></table>","page_idx":0,"bbox":[0,0,9,9]}}]' \
+  > "$out/x/txt/x_content_list.json"
+"""
+    )
+    tool.chmod(0o755)
+    cfg = _cfg(tmp_path, hybrid_server_url=url, binary=str(tool))
+    ok, log = convert_book(_pdf(tmp_path, pages=1), "slug", str(tmp_path / "out"), cfg=cfg)
+    out = capsys.readouterr()
+    assert ok is False and "hybrid pass was offloaded to server" in log  # all three places ran
+    assert "hunter2" not in (log + out.out + out.err).lower()
+    done = "".join(p.read_text() for p in (tmp_path / "out").rglob(".done"))
+    assert "hunter2" not in done.lower()
+    assert log.count(shown) >= 3
+    assert f"-u {url}" in argv.read_text()  # MinerU still gets the whole URL

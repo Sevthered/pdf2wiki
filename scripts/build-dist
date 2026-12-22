@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Sevthered <Sevthered@users.noreply.github.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Build the sdist and the wheel into dist/ with the build backend that uv.lock pins. PyPI attests the
+# files of a release, so a new version of hatchling must not get into them without a commit here.
+# --require-hashes stops the build when a downloaded file is not the locked one. ci.yml and
+# publish.yml both run this script, so a pull request shows a broken build before a release does.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+pins="$(mktemp)"
+trap 'rm -f "$pins"' EXIT
+uv export --quiet --locked --only-group build --no-emit-project --output-file "$pins"
+uv build --build-constraints "$pins" --require-hashes

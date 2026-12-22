@@ -39,6 +39,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .. import bookmeta
+from ..config import USER_CONFIG
 from ..slug import check_slug
 from ..stop import Stopped
 from . import mineru_cli
@@ -339,7 +340,8 @@ def _version_number(line: str) -> str:
 
 
 def _server_origin(url: str) -> str:
-    """scheme://host:port of a server URL: no user, password, path or query in a .done file."""
+    """scheme://host:port of a server URL: no user, password, path or query in a .done file or in
+    a message. Empty when the URL cannot be read."""
     try:
         return _origin(url)
     except ValueError:  # a URL that cannot be parsed (an unclosed IPv6 bracket): record nothing
@@ -350,9 +352,13 @@ def _origin(url: str) -> str:
     u = urlparse(url)
     if not u.netloc:  # `localhost:30000` with no scheme: urlparse reads the host as the scheme
         u = urlparse("//" + url)
+    if "@" in url.replace(u.netloc, "", 1):  # an unescaped `/`, `?` or `#` in a password splits
+        raise ValueError("the user part of the URL is not escaped")  # it: no part is safe to show
     host = u.hostname or ""
     if ":" in host:  # IPv6: keep the brackets, or the port cannot be told from the address
         host = f"[{host}]"
+    elif "%" in host:  # `TOKEN%40host`: the `@` is escaped too, so the token is in the host
+        raise ValueError("the host of the URL is escaped")
     try:
         port = u.port
     except ValueError:  # a port that is not a number: record the host only, never fail the pass
@@ -594,7 +600,7 @@ def run_mineru(
         raise PassFailed(
             f"FAILED pass [{tag}] pages {a}-{b}: the pass must run, but the mineru CLI is not found "
             f"on PATH and [mineru].binary is not set. Install: {mineru_cli.fix(None)}, or set "
-            "[mineru].binary in pdf2wiki.toml"
+            f"[mineru].binary in {USER_CONFIG}"
         )
     require_supported_mineru(mineru_bin, env, clean_cwd)
     probe = _probe_key(mineru_bin)  # the version this pass runs with, read before it runs
@@ -623,7 +629,11 @@ def run_mineru(
         str(b),
         *extra,
     ]
-    say("  run: " + " ".join(cmd[3:]))
+    shown = list(cmd)
+    if "-u" in extra[:-1]:  # the server URL can hold a password or a key
+        at = len(cmd) - len(extra) + list(extra).index("-u") + 1
+        shown[at] = _server_origin(cmd[at]) or "<url>"
+    say("  run: " + " ".join(shown[3:]))
     log_path = f"{new}.log"  # beside the new pass: the cached pass keeps its own log until the swap
     with open(log_path, "w", encoding="utf-8") as log, _signals_raise() as gate:
         # start_new_session=True puts MinerU in its own process group so a timeout can SIGKILL the
@@ -2292,7 +2302,23 @@ def render(b: Block) -> str:
     return ""
 
 
-def collect_images(final: list[dict[str, Any]], outdir: str) -> None:
+def _in_folder(path: str, folder: str) -> bool:
+    """Is `path` inside `folder` after every symlink and `..` is resolved?"""
+    try:
+        return os.path.realpath(path).startswith(os.path.join(os.path.realpath(folder), ""))
+    except ValueError:  # a NUL character in the path
+        return False
+
+
+def collect_images(
+    final: list[dict[str, Any]], outdir: str, say: Callable[[str], None] = print
+) -> None:
+    """Copy the image of each block into `<outdir>/images` and point the block at the copy.
+
+    `img_path` comes from the converter's JSON, and in cloud mode a server writes that JSON. An
+    absolute path or a `../` could name any file of the user, so only a file inside the folder of
+    the pass is copied. Any other path is reported and removed from the block, because it must
+    not become a link."""
     imgdir = os.path.join(outdir, "images")
     os.makedirs(imgdir, exist_ok=True)
     for b in final:
@@ -2300,9 +2326,18 @@ def collect_images(final: list[dict[str, Any]], outdir: str) -> None:
         if not ip:
             continue
         src = os.path.join(b["_imgdir"], ip)
-        if os.path.exists(src):
+        if not _in_folder(src, b["_imgdir"]):
+            why = "its path is outside the folder of the pass"
+        elif not os.path.isfile(src):
+            why = "its path is not a file"
+        else:
             shutil.copy(src, os.path.join(imgdir, os.path.basename(ip)))
             b["img_path"] = "images/" + os.path.basename(ip)
+            continue
+        b["img_path"] = ""
+        # ASCII only: the path is untrusted text. A terminal must not run its control characters,
+        # and a stdout that cannot encode a character must not end the conversion.
+        say(f"warning: image skipped, {why}: {ip[:200]!a}")
 
 
 # ---------- entry point ----------
@@ -2414,10 +2449,11 @@ def convert_book(
         # Mermaid / chart transcription) is preserved. Pipeline always stays local.
         # See docs/how-to/offload-hybrid-to-a-server.md.
         hy_url = (cfg.mineru.hybrid_server_url or "").strip()
+        hy_shown = _server_origin(hy_url) or "<url>"
         if hy_url:
             hy_backend = "hybrid-http-client"
             hy_extra = ["--effort", cfg.mineru.effort, "-u", hy_url]
-            say(f"hybrid pass offloaded to remote MinerU server: {hy_url}")
+            say(f"hybrid pass offloaded to remote MinerU server: {hy_shown}")
         else:
             hy_backend = "hybrid-engine"
             hy_extra = ["--effort", cfg.mineru.effort]
@@ -2445,7 +2481,7 @@ def convert_book(
                 # Fail fast, loud: never fall back to local hybrid (assumes the GPU we offloaded
                 # away) or pipeline-only (loses tables/diagrams/Mermaid). Cached passes resume.
                 raise PassFailed(
-                    f"{e}\nhybrid pass was offloaded to server '{hy_url}' (pages {ra}-{rb}); it must "
+                    f"{e}\nhybrid pass was offloaded to server '{hy_shown}' (pages {ra}-{rb}); it must "
                     f"be reachable and serving an OpenAI-compatible MinerU endpoint. Not falling back "
                     f"to local hybrid or pipeline-only. Fix the server and re-run — completed passes "
                     f"are cached and resume."
@@ -2471,7 +2507,7 @@ def convert_book(
         if toc_ch:
             final, toc_stats = normalize_chapters_from_toc(final, toc_ch)
             say(f"chapter normalize from ToC: {toc_stats}")
-        collect_images(final, work)
+        collect_images(final, work, say)
         md = "\n\n".join(render(Block.from_dict(b)) for b in final)
         md = scrub_watermarks(md, wm)  # embedded in captions/merged text; never in code (#151)
         with open(f"{work}/{slug}.md", "w", encoding="utf-8") as f:

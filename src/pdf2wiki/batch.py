@@ -32,6 +32,7 @@ from typing import Any
 
 from .executor import LocalExecutor, SSHExecutor
 from .phase5 import chapter_split, residue_lines, run_chain, xref
+from .plaintext import CONTROL
 from .slug import InvalidSlugError, check_slug
 
 
@@ -72,6 +73,8 @@ def load_books(books_toml: str) -> list[dict[str, Any]]:
     for b in books:
         if "pdf" not in b or "slug" not in b:
             raise ValueError(f"each [[book]] needs `pdf` and `slug`: {b}")
+        if not isinstance(b["pdf"], str) or CONTROL.search(b["pdf"]):  # messages show this path
+            raise InvalidSlugError(f"a `pdf` in {books_toml} is not a usable path: {b['pdf']!a}")
         # both become path segments: <stage>/<slug>/, <vault>/<domain>/<slug>/, the remote out root
         check_slug(b["slug"], f"slug in {books_toml}")
         if b.get("domain", ""):

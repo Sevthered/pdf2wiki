@@ -33,6 +33,9 @@ from dataclasses import asdict, dataclass
 from typing import Any
 from urllib.parse import urlparse
 
+from .config import USER_CONFIG
+from .plaintext import plain_lines
+
 OK, WARN, FAIL, SKIP = "ok", "warn", "fail", "skip"
 
 MIN_VRAM_MIB = 8192  # MinerU's hybrid pass needs about 8 GB
@@ -59,13 +62,14 @@ def _run(
     here, so tests patch one function."""
     try:
         r = subprocess.run(  # noqa: S603 - list-form argv, no shell
-            cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd
+            cmd, capture_output=True, text=True, errors="replace", timeout=timeout, env=env, cwd=cwd
         )
     except subprocess.TimeoutExpired:
         return -1, "", f"timed out after {timeout}s"
     except OSError as e:
         return -1, "", str(e)
-    return r.returncode, r.stdout, r.stderr
+    # the text can come from a remote host, and doctor prints it
+    return r.returncode, plain_lines(r.stdout or ""), plain_lines(r.stderr or "")
 
 
 def _first_line(text: str) -> str:
@@ -133,6 +137,18 @@ def check_config(report: Any, explicit: bool | None = None) -> list[Check]:
                     f"wrong {p.kind} in {p.path}: {p.message}; every other command stops on "
                     "this value (doctor goes on with the default)",
                     fix,
+                )
+            )
+        elif p.kind == "untrusted":
+            out.append(
+                Check(
+                    "core",
+                    "config",
+                    FAIL,
+                    f"{p.path}: [{p.section}] {p.key} is not allowed in the project file; every "
+                    "other command stops on this key (doctor goes on without it)",
+                    f"move the key to {USER_CONFIG}, or run each command with --config {p.path} "
+                    "if you trust the file",
                 )
             )
     for w in getattr(report, "warnings", []):
@@ -254,7 +270,7 @@ def check_mineru_binary(cfg: Any, other_path: bool) -> tuple[Check, str | None]:
     except FileNotFoundError:
         return missing(
             "mineru not found on PATH and [mineru].binary is not set",
-            "install MinerU, or set [mineru].binary in pdf2wiki.toml",
+            f"install MinerU, or set [mineru].binary in {USER_CONFIG}",
         )
     if not (os.path.isfile(path) and os.access(path, os.X_OK)):
         return missing(f"{path} is not an executable file", "correct [mineru].binary")
@@ -544,38 +560,40 @@ def check_disk(cfg: Any) -> Check:
 
 
 def check_hybrid_server(url: str) -> Check:
+    from .convert.merge import _server_origin
+
+    def check(status: str, detail: str, fix: str = "") -> Check:
+        return Check("hybrid server", "tcp", status, detail, fix)
+
+    # The messages leave the URL out: it can hold a password.
     u = urlparse(url)
     host = u.hostname
     if not host:
-        return Check(
-            "hybrid server",
-            "tcp",
+        return check(
             FAIL,
-            f"cannot read a host from {url!r}",
-            "set --hybrid-server-url to http://HOST:PORT",
+            "cannot read a host from the URL of the hybrid server",
+            "set [mineru].hybrid_server_url to http://HOST:PORT",
         )
     try:
         port = u.port or (443 if u.scheme == "https" else 80)
     except ValueError:
-        return Check(
-            "hybrid server",
-            "tcp",
+        return check(
             FAIL,
-            f"invalid port in {url!r}",
+            "the URL of the hybrid server has an invalid port",
             "fix the port in [mineru].hybrid_server_url",
         )
+    # without an origin, the "host" can be a part of a password that is not escaped
+    shown = f"{host}:{port}" if _server_origin(url) else "the hybrid server"
     try:
         with socket.create_connection((host, port), timeout=5):
             pass
     except OSError as e:
-        return Check(
-            "hybrid server",
-            "tcp",
+        return check(
             FAIL,
-            f"cannot connect to {host}:{port}: {e}",
+            f"cannot connect to {shown}: {e}",
             "start the MinerU server, or check the address and the network",
         )
-    return Check("hybrid server", "tcp", OK, f"{host}:{port} accepts connections")
+    return check(OK, f"{shown} accepts connections")
 
 
 # ---------- remote ----------

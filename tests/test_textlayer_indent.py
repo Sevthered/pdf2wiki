@@ -10,6 +10,7 @@ at its indented x position. Fixture lines are real: Neural Networks from Scratch
 142-147) and Designing AI Agents MEAP v3 (PDF page 67, a Type3 code font).
 """
 
+import json
 import os
 import sys
 
@@ -18,6 +19,8 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from pdf2wiki.config import Config
+from pdf2wiki.convert import cloud
 from pdf2wiki.convert import merge as cm
 from pdf2wiki.convert.block import Block
 
@@ -499,6 +502,34 @@ def test_rotated_page_uses_drawn_spaces_only():
     doc[0].set_rotation(90)
     got = cm.page_mono_lines(doc, 0, {}, _say()[1])
     assert [lead for _, lead, _ in got] == [0, 0]
+
+
+def test_the_cloud_merge_takes_the_indentation_from_the_text_layer(tmp_path, monkeypatch):
+    # the VLM nests a top-level line into the def: valid Python, wrong program
+    adv = pymupdf.get_text_length("x", fontname="cour", fontsize=8)
+    pdf = tmp_path / "book.pdf"
+    with _pdf([(72.0, "def f():"), (72.0 + 4 * adv, "return 1"), (72.0, "y = f()")]) as doc:
+        doc.save(pdf)
+    code = {"type": "code", "sub_type": "code", "bbox": [10, 10, 200, 80], "page_idx": 0}
+    bodies = {
+        "pipeline": "def f():\nreturn 1\ny = f()",
+        "vlm": "def f():\n    return 1\n    y = f()",
+    }
+
+    def fake_pass(pdf_path, model_version, token, cfg, dest_dir, say, timeout=None):
+        os.makedirs(dest_dir)
+        with open(os.path.join(dest_dir, "u_content_list.json"), "w", encoding="utf-8") as f:
+            json.dump([{**code, "code_body": bodies[model_version]}], f)
+        return dest_dir
+
+    monkeypatch.setattr(cloud, "_run_cloud_pass", fake_pass)
+    cfg = Config()
+    cfg.mineru_cloud.token = "t"
+    ok, log = cloud.convert_book_cloud_merge(str(pdf), "book", str(tmp_path / "out"), cfg=cfg)
+    assert ok is True, log
+    md = (tmp_path / "out" / "book" / "book.md").read_text(encoding="utf-8")
+    assert "def f():\n    return 1\ny = f()" in md
+    assert "text-layer indent: {'fixed': 1," in log
 
 
 # --- review round 1 ---

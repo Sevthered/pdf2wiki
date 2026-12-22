@@ -56,6 +56,9 @@ uv build                    # writes dist/pdf2wiki-<version>-py3-none-any.whl an
 uv pip install dist/pdf2wiki-*.whl
 ```
 
+A release is built with `scripts/build-dist`. It is the same build, but with the version of hatchling that
+`uv.lock` pins.
+
 `uv build` produces both artifacts and builds the wheel **from the sdist**, so it also proves the sdist is
 self-contained. Without `uv`, the equivalent is:
 

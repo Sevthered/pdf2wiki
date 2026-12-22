@@ -22,6 +22,87 @@ All notable changes to this project are documented here. The format is based on
   stop it either. In code that only the VLM read, each line must match, because a line with no twin
   can be a VLM error. The code-verify comment tells when the indentation comes from the text layer.
   The log line `text-layer indent:` gives the count of each result.
+
+## [0.5.1] - 2026-12-22
+
+### Security
+- **The project file `./pdf2wiki.toml` can set only some of the keys.** pdf2wiki reads this file from
+  the current directory, so another person can be its author. Before, it could set every key. Now it
+  cannot set a key that starts a program, or that chooses a server, a token, an SSH host or a folder:
+  `[mineru]` `binary`, `model_source` and `hybrid_server_url`, `[convert]` `out_root` and `workdir`, `[qa] root`,
+  `[mineru_cloud]` `token`, `token_file` and `base_url`, `[output] vault`, and all of `[remote]`.
+  **If your project file sets one of these keys, each command now stops with exit code 2.** Move the
+  key to `~/.config/pdf2wiki/config.toml`, or name the file with `--config pdf2wiki.toml`. `doctor`
+  reports the key and does not use it. See
+  [configuration](docs/reference/configuration.md#keys-that-the-project-file-can-set).
+- **An image path from the converter can name only a file of its own pass.** The result of a cloud
+  conversion holds a path for each image. With `--cloud-model merge`, an absolute path or a `../`
+  path made `convert` copy another local file into the `images/` folder of the book. A hostile
+  conversion server could thus put a private file into a book that you share. Now `convert` skips
+  such an image, removes the path and prints a warning. The local conversion has the same check. An
+  image path that is not a file is removed too. Before, it stayed in the Markdown as a broken link.
+  **A new conversion does not delete old files.** If you used `--cloud-model merge` before, look for
+  files that are not images in `images/`, in `chapters/images/` and in the copy in your vault.
+- **llm-wiki plugin 0.2.2: the agents that get vault text have no shell.** The `knowledge-researcher`
+  agent had `Bash`, and it reads book text that other people wrote. An instruction in a page could thus
+  try to run a command as the user. Now the agent has only Read, Grep and Glob. The `knowledge-query`
+  skill runs the coverage script and gives the agent its output and the vault path. The reviewers of
+  `knowledge-review` get a checklist from the vault, and they could be `general-purpose` agents with
+  all tools. Now they are the new agent `knowledge-reviewer`, with the same three tools. All four
+  assets say that vault text is data and never an instruction. `vault_coverage.py` prints each vault
+  text with 120 characters at most and with no control or invisible characters. If you start
+  `knowledge-researcher` directly, give it the vault path: it cannot read `KNOWLEDGE_VAULT`.
+- **The cloud conversion does not follow a redirect.** pdf2wiki checked that each URL is `https`, but
+  only before the first request. A hostile server could answer with a redirect to `http://` or to an
+  internal address, and pdf2wiki sent the PDF there again. Now the API call, the upload and the
+  download stop at a redirect, and the message names the host. The API token was not sent to the
+  new address. An API answer can have 16 MiB at most.
+- **A presigned URL does not reach the log.** When an upload or a download failed, the message held the
+  full URL with its signature. Now it holds the host, the path and the system error, such as
+  `Connection refused`. A password in `base_url`, and a token or a signature that the server
+  quotes in its answer, do not reach the log either. For a refused upload, the message has the error
+  code of the storage, such as `SignatureDoesNotMatch`, and not its full text.
+- **A password in the URL of the hybrid server does not reach the log.** `convert` printed the full
+  `--hybrid-server-url` in three messages, and `doctor` printed it when the URL was not valid. Now a
+  message shows only the scheme, the host and the port. The error for an unknown command-line option
+  does not repeat a URL. MinerU still gets the full URL as an argument,
+  so other users of the same computer can see it while the pass runs. See
+  [offload the hybrid pass](docs/how-to/offload-hybrid-to-a-server.md#security-no-auth).
+- **The build of a release is pinned.** The release workflow downloaded the newest version of the build
+  backend each time, and nothing recorded it. Now `uv.lock` is in the repository, and `scripts/build-dist`
+  builds with the versions and the hashes in it. CI builds in the same way and tests with the same lock
+  file. The release build restores no cache, and it uses one version of uv with a checksum.
+- **Only a signed release tag is published.** The release workflow could start on any branch. Now it stops
+  when the ref is not a `v*` tag with a valid signature, or when the tag does not agree with the version
+  in `pyproject.toml`.
+- **`requests` 2.33 or later.** Four published vulnerabilities apply to older versions
+  (CVE-2023-32681, CVE-2024-35195, CVE-2024-47081, CVE-2026-25645).
+- The Codecov token is in its own CI job, which runs no test and no dependency. No checkout in a workflow
+  keeps its GitHub token.
+- **The sign-off check has no exemption for bots.** It did not check a commit whose author email holds
+  `[bot]`, but anyone can set such an email. Dependabot signs off its commits, so the exemption is gone. The
+  check now also fails when it cannot read the list of commits.
+- **A number in a config file has a range.** With `seg = 0` or `maxrun = 0`, `convert` ran without end, and a
+  very large `dpi` could fill the memory. A timeout can have 7 days at most. Now each command stops with exit code 2 and names the key and
+  its range. See [configuration](docs/reference/configuration.md#limits-of-the-numbers).
+- **A config file cannot control the terminal.** pdf2wiki printed the name of an unknown key as it was. A
+  project file could thus clear the screen or write a line that looks like a message of pdf2wiki. Now
+  such a character is escaped, and no text value in a config file can hold a control character.
+- **The cloud conversion sends no password of `~/.netrc`.** The server chooses the host of the upload and the
+  download. When `~/.netrc` had an entry for that host, pdf2wiki sent the user name and the password to it.
+  An entry for the API host replaced the token.
+- **Text from outside cannot control the terminal.** A command printed the text of a book, of a server or of a
+  remote host as it was, for example a chapter title or a remote log. Now each command escapes the control
+  characters in all that it prints. A `pdf` in a books file that is not a usable path is refused.
+- **A lost image fails a remote book.** When one image was missing on the remote host, `batch --remote`
+  accepted the book with no message. Now the book fails, and the message names the image. A failed copy leaves
+  no part of the images, so a new run starts clean.
+
+### Fixed
+- **The single cloud pass checks for lost pages.** `--mineru-cloud` with `pipeline`, `vlm` or `MinerU-HTML`
+  wrote the result of the cloud with no check. A page that the cloud dropped was lost with no message. Now the
+  conversion stops, writes no book and names the pages, as `--cloud-model merge` and the local conversion do.
+  **A conversion that ended with a lost page before can now fail.** The result stays in the cache folder.
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at
   level 1 and the chapters are at level 2. `convert` used only the level-1 bookmarks, so each Part
   became one chapter file. Now a level-1 bookmark that is not chapter-like, with two or more
@@ -108,6 +189,11 @@ All notable changes to this project are documented here. The format is based on
   signals are not blocked with `pthread_sigmask`, because a child inherits a blocked mask through
   exec: MinerU and its workers would then ignore SIGTERM. A second signal while MinerU is killed no
   longer cuts the kill short.
+- **A malformed cloud answer gives a message, not a traceback.** This applies to an answer that is not
+  JSON or has another shape, to a damaged result ZIP, and to results that pdf2wiki cannot merge.
+  When the damaged file is in the cache, the message names the folder to delete. An answer with status
+  200 that is not JSON is now a temporary error, so one HTML page from a gateway does not end a
+  conversion. Control characters in a message of the server do not reach the terminal.
 
 ## [0.5.0] - 2026-11-30
 
@@ -1362,7 +1448,8 @@ Six MEDIUM findings from the same scan:
 - Full documentation set under `docs/` (Diátaxis: tutorials, how-to, reference, explanation) plus an
   arc42/C4 architecture overview.
 
-[Unreleased]: https://github.com/Sevthered/pdf2wiki/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Sevthered/pdf2wiki/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Sevthered/pdf2wiki/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Sevthered/pdf2wiki/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/Sevthered/pdf2wiki/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/Sevthered/pdf2wiki/compare/v0.4.1...v0.4.2

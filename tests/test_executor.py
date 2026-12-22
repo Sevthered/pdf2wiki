@@ -74,8 +74,9 @@ def test_config_ignores_unknown_keys(tmp_path, monkeypatch):
 def test_config_reads_hybrid_server_url(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert load_config().mineru.hybrid_server_url == ""  # default: local hybrid-engine
-    (tmp_path / "pdf2wiki.toml").write_text('[mineru]\nhybrid_server_url = "http://box:8000/v1"\n')
-    assert load_config().mineru.hybrid_server_url == "http://box:8000/v1"
+    p = tmp_path / "my.toml"
+    p.write_text('[mineru]\nhybrid_server_url = "http://box:8000/v1"\n')
+    assert load_config(str(p)).mineru.hybrid_server_url == "http://box:8000/v1"
 
 
 def _convert_args(**over):

@@ -1046,6 +1046,16 @@ def _in_box(row: Row, bb: list[float], pad: float = 5) -> bool:
     return bb[0] - pad <= row[0] <= bb[2] + pad and bb[1] - pad <= row[1] <= bb[3] + pad
 
 
+def text_layer_lines(doc: Any, say: Callable[[str], None]) -> LinesAt:
+    """lines_at(page, box): the text-layer lines whose center is in the box. Each page is read once."""
+    cache: dict[int, list[Row]] = {}
+
+    def lines_at(p: int, bb: list[float]) -> list[Row]:
+        return [r for r in page_lines(doc, p, cache, say) if _in_box(r, bb)]
+
+    return lines_at
+
+
 def code_from_rows(rows: list[Row], tol: float = 4) -> str:
     """A code body from text-layer rows: top to bottom, fragments on one baseline (center y within
     `tol`) joined left to right. Listing numbers and callout markers go, as on the pipeline path."""
@@ -1886,11 +1896,27 @@ def textlayer_indent(
     return st
 
 
+def _line_keys(body: str) -> list[str]:
+    """The match key of each code line, without fences and blank lines."""
+    return [k for ln in strip_fence(body).split("\n") if (k := _norm_line(ln))]
+
+
+def text_layer_picks_hybrid(hybrid_body: str, rows: list[Row]) -> bool:
+    """The passes disagree: is the hybrid body the text of the PDF (#192)? Then the pipeline is wrong.
+    The pipeline pass can drop characters that the text layer has (a closing quote, a `/`, a `...`
+    prompt). `rows` = the text-layer lines inside the box of the PIPELINE block. The hybrid body must
+    be equal to all of them, line by line. Thus it cannot lose a line of this block, or bring a line
+    of another one, when the two passes split a listing differently."""
+    want = _line_keys(code_from_rows(rows))
+    return bool(want) and _line_keys(hybrid_body) == want
+
+
 def merge(
     base: list[dict[str, Any]],
     hybrid: list[dict[str, Any]],
     wm: set[str],
     tiny_px2: int = 2500,
+    lines_at: LinesAt | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     base_blocks = [Block.from_dict(b) for b in base]
     hybrid_blocks = [Block.from_dict(h) for h in hybrid]
@@ -1937,6 +1963,7 @@ def merge(
         noise_dropped=0,
         code_verified=0,
         code_flagged=0,
+        code_hybrid_vouched=0,
         code_pipeline_only=0,
         code_indent_flagged=0,
         code_textlayer=0,
@@ -1967,7 +1994,8 @@ def merge(
             else:
                 st["eq_kept"] += 1
         elif t == "code":
-            # base `b` = pipeline block (byte-correct tokens); `m` = hybrid match (correct indentation).
+            # base `b` = pipeline block (text-layer tokens, some can be lost); `m` = hybrid match
+            # (correct indentation, some tokens can be invented).
             tl_code = bool(
                 b.raw.get("_tl_code")
             )  # body from the PDF text layer (relabel_from_hybrid)
@@ -1996,8 +2024,22 @@ def merge(
                         b.indent_flag = True  # no reliable auto-repair -> flag only
                         st["code_indent_flagged"] += 1
                     st["code_verified"] += 1  # agree -> hybrid (keeps indentation)
+                elif (
+                    lines_at
+                    and not tl_code
+                    and b.bbox
+                    and text_layer_picks_hybrid(hy_body, lines_at(b.abs_page, b.bbox))
+                ):
+                    b.code_body = hy_body  # the PDF says that the pipeline pass is the wrong one
+                    b.code_path = "hybrid_vouched"
+                    b.tokens_vouched = True
+                    if indent_suspect(hy_body):
+                        b.indent_flag = True
+                        st["code_indent_flagged"] += 1
+                    st["code_hybrid_vouched"] += 1
                 else:
-                    # genuine divergence -> pipeline tokens win (hybrid VLM hallucinates: _->., dropped chars).
+                    # the text layer does not settle it -> pipeline tokens win: the VLM invents
+                    # characters (_->.), the pipeline pass only drops them
                     disp, reindented = transplant_indent(hy_body, pi_body)
                     b.code_body = disp
                     b.code_flag = True
@@ -2497,14 +2539,10 @@ def convert_book(
         if wm:
             say(f"watermark(s) auto-detected: {[w[:50] for w in wm]}")
         with pymupdf.open(pdf_path) as doc:
-            rows_cache: dict[int, list[Row]] = {}
-
-            def lines_at(p: int, bb: list[float]) -> list[Row]:
-                return [r for r in page_lines(doc, p, rows_cache, say) if _in_box(r, bb)]
-
+            lines_at = text_layer_lines(doc, say)
             base, relabel_stats = relabel_from_hybrid(base, hybrid, lines_at)
             say(f"layout relabel: {relabel_stats}")
-            final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2)
+            final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2, lines_at=lines_at)
             say(f"text-layer indent: {textlayer_indent(final, doc, say)}")
             say(f"U+FFFD repair: {repair_fffd(final, lines_at)}")
             toc_ch = toc_chapters(doc)

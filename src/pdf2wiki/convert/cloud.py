@@ -870,6 +870,7 @@ def convert_book_cloud_merge(
         normalize_chapters_from_toc,
         render,
         scrub_watermarks,
+        text_layer_lines,
         textlayer_indent,
         toc_chapters,
     )
@@ -922,13 +923,18 @@ def convert_book_cloud_merge(
         wm = detect_watermarks(base, pages)
         if wm:
             say(f"watermark(s) auto-detected: {[w[:50] for w in wm]}")
-        final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2)
-
         try:
-            doc = pymupdf.open(pdf_path)  # again: the merge gives the blocks that this pass needs
-        except Exception as e:  # moved or changed during the merge: the two passes are good
+            doc = pymupdf.open(pdf_path)
+        except Exception as e:  # moved or changed since the upload: the two passes are good
             raise CloudError(f"cannot open PDF '{pdf_path}' again: {_plain(e)}") from e
         with doc:
+            final, stats = merge(
+                base,
+                hybrid,
+                wm,
+                tiny_px2=cfg.convert.tiny_px2,
+                lines_at=text_layer_lines(doc, say),
+            )
             say(f"text-layer indent: {textlayer_indent(final, doc, say)}")
         if toc_ch:
             final, toc_stats = normalize_chapters_from_toc(final, toc_ch)

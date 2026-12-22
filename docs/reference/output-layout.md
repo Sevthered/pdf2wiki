@@ -111,7 +111,8 @@ These comments are invisible in rendered Markdown. See
 | Stat | Meaning |
 |------|---------|
 | `code_verified` | Code blocks where hybrid and pipeline tokens matched (hybrid indentation kept). |
-| `code_flagged` | Code blocks where they diverged — pipeline tokens win, block marked. |
+| `code_flagged` | Code blocks where they diverged and the PDF text layer did not confirm hybrid — pipeline tokens win, block marked. |
+| `code_hybrid_vouched` | Code blocks where they diverged, and the PDF text layer is equal to hybrid — hybrid wins, no mark. |
 | `code_pipeline_only` | Code blocks with no hybrid match — pipeline body used as-is. |
 | `code_indent_flagged` | Verified blocks whose hybrid indentation looked suspect (marked). |
 | `code_textlayer` | Code blocks from the layout relabel, with tokens and indentation from the PDF text layer. |

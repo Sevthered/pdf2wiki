@@ -20,7 +20,7 @@ mean `timeout`?). `doctor` shows the same warning.
 A missing file in the search paths (2 and 3) is skipped. A `--config`
 file that does not exist stops every command with exit code `2`. So does a file that cannot be
 read or parsed, and a value of the wrong type. A value that the key does not take also stops it,
-such as `links = "obsidain"`, and a key that the project file cannot set. `doctor` is the
+such as `links = "obsidain"` or `seg = 0`, and a key that the project file cannot set. `doctor` is the
 exception: it reports the problem and goes on without the value.
 
 ## Keys that the project file can set
@@ -50,6 +50,34 @@ When the project file sets one of them, each command stops with exit code `2` an
 
 Set such a key in the user config. If you wrote the project file or you trust it, you can also name
 it: `pdf2wiki --config pdf2wiki.toml convert ...`. pdf2wiki then does not read the user config.
+
+## Limits of the numbers
+
+A number out of its range stops the command. `nan` and `inf` are never in the range.
+
+| Key | Lowest | Highest |
+|-----|--------|---------|
+| `[convert]` `timeout` | 1 | 604800 |
+| `[convert]` `gap` | 0 | 1000 |
+| `[convert]` `seg` | 1 | 10000 |
+| `[convert]` `maxrun` | 1 | 1000 |
+| `[convert]` `tiny_px2` | 0 | 100000000 |
+| `[qa]` `dpi` | 1 | 1200 |
+| `[qa]` `seed` | -9223372036854775808 | 18446744073709551615 |
+| `[qa]` `pages` | 1 | 10000 |
+| `[remote]` `connect_timeout` | 1 | 3600 |
+| `[remote]` `convert_timeout` | 1 | 604800 |
+| `[remote]` `fetch_timeout` | 1 | 604800 |
+| `[remote]` `reap_grace` | 0 | 604800 |
+| `[remote]` `max_consec_fail` | 0 | 1000 |
+| `[mineru_cloud]` `poll_timeout` | 1 | 604800 |
+| `[mineru_cloud]` `max_pages` | 1 | 10000 |
+| `[mineru_cloud]` `retries` | 1 | 100 |
+| `[mineru_cloud]` `retry_base_delay` | 0 | 3600 |
+| `[mineru_cloud]` `poll_max_transient` | 0 | 1000 |
+
+No text value can hold a control character. In the project file, a text value can have 100 characters at
+most.
 
 ## Example
 

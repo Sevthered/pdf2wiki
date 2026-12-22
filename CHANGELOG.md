@@ -63,6 +63,12 @@ All notable changes to this project are documented here. The format is based on
 - **The sign-off check has no exemption for bots.** It did not check a commit whose author email holds
   `[bot]`, but anyone can set such an email. Dependabot signs off its commits, so the exemption is gone. The
   check now also fails when it cannot read the list of commits.
+- **A number in a config file has a range.** With `seg = 0` or `maxrun = 0`, `convert` ran without end, and a
+  very large `dpi` could fill the memory. A timeout can have 7 days at most. Now each command stops with exit code 2 and names the key and
+  its range. See [configuration](docs/reference/configuration.md#limits-of-the-numbers).
+- **A config file cannot control the terminal.** pdf2wiki printed the name of an unknown key as it was. A
+  project file could thus clear the screen or write a line that looks like a message of pdf2wiki. Now
+  such a character is escaped, and no text value in a config file can hold a control character.
 
 ### Fixed
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at

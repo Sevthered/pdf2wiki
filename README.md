@@ -10,16 +10,48 @@
 [![OpenSSF Baseline](https://www.bestpractices.dev/projects/13768/baseline)](https://www.bestpractices.dev/projects/13768)
 
 Convert heavily technical books (native-text PDFs) into clean, chapter-split, **LLM-ready Markdown**.
-Code stays byte-perfect, tables stay intact, and diagrams are transcribed to Mermaid. The output suits
-an Obsidian vault or any Markdown-native knowledge base.
+Code is checked against the PDF's own text, tables keep their grids, and diagrams are transcribed to
+Mermaid. The output suits an Obsidian vault or any Markdown-native knowledge base.
 
 Built on [MinerU](https://github.com/opendatalab/MinerU) with a **dual-pass strategy**. A pipeline pass
-(`-m txt`) takes byte-perfect code and text from the PDF's embedded text layer. A hybrid/VLM pass
+(`-m txt`) takes the code and text from the PDF's embedded text layer. A hybrid/VLM pass
 (`--effort high`) reconstructs table grids and transcribes diagrams to Mermaid. A base-driven merge then
-grafts the good parts together, and token-verifies the code so that a VLM which hallucinates never
-corrupts a listing. A post-processing chain cleans the result and splits it into per-chapter files.
+grafts the good parts together. It compares the code of the two passes, and keeps the text-layer tokens
+where they differ. A post-processing chain cleans the result and splits it into per-chapter files.
 
 Why two backends instead of one: [why a dual-backend pipeline](docs/explanation/why-dual-backend.md).
+
+## What it catches
+
+A vision model can change code while it reads a page, and the result still looks correct. These are
+real errors from the vision pass (MinerU 3.4.2, hybrid) on programming books:
+
+| The PDF says | The vision pass wrote | Effect |
+|---|---|---|
+| `cstdint` | `cstdlib` | includes a different C++ header |
+| `getElementsByClassName` | `getElementsByTagName` | calls a different DOM method |
+| `TestBigEndian` | `TestBigIntian` | names a CMake module that does not exist |
+| `FetchContent_Declare` | `FetchContent_Declate` | calls a CMake command that does not exist |
+
+pdf2wiki kept the text of the PDF in all four. It also puts a
+[`code-verify` comment](docs/reference/output-layout.md#code-verify-markers) above a block where the
+two passes differ, so that you can find it.
+
+**How often?** In four programming books with 2,904 code blocks, at least 49 blocks had an error of this
+type. We counted a block only when the PDF page has the correct word and does not have the wrong one.
+Blocks that the two passes split differently are not in the count, so the real number can be higher.
+
+**What it does not catch:**
+
+- **Indentation can be wrong.** It normally comes from the vision pass, and Python can get the wrong nesting
+  ([#183](https://github.com/Sevthered/pdf2wiki/issues/183)).
+- **Tables and equations** from the vision pass are not checked against the PDF text
+  ([#155](https://github.com/Sevthered/pdf2wiki/issues/155)).
+- **A bad text layer gives bad code.** Some PDFs lose characters such as `_` in their own text.
+- **Scanned books** have no text layer, so pdf2wiki does not support them.
+
+Did a page of your book come out wrong? [Report the page](https://github.com/Sevthered/pdf2wiki/issues/new?template=conversion_report.yml).
+The book title, the page number and a few lines are enough.
 
 ## Requirements
 
@@ -97,7 +129,9 @@ Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for setup a
 [GOVERNANCE.md](GOVERNANCE.md) for how the project is run and who maintains it, and the
 [Code of Conduct](CODE_OF_CONDUCT.md). Where the project is headed: the [roadmap](ROADMAP.md).
 
-**Reporting bugs.** Found a defect or have a feature request? Open a
+**Reporting bugs.** Is the text of a converted book wrong? Use the
+[conversion report](https://github.com/Sevthered/pdf2wiki/issues/new?template=conversion_report.yml).
+For a crash, another defect or a feature request, open a
 [GitHub issue](https://github.com/Sevthered/pdf2wiki/issues) — the bug-report template prompts for the
 version, environment, steps to reproduce, and expected vs actual behavior. **Security** issues must be
 reported privately per [SECURITY.md](SECURITY.md), never as a public issue.

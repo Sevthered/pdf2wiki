@@ -1,0 +1,105 @@
+name: Conversion report
+description: A page of a converted book has wrong, missing or badly split content.
+title: "[conversion] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One wrong page is enough for a useful report. You do not need to know the cause.
+
+        **Do not attach the book or full pages of it.** This issue is public, and most books are
+        copyrighted. Paste only the few lines that are wrong. If the document is private, do not
+        paste its text: write a small example that has the same shape.
+
+        For a crash or an error message, use the **Bug report** template.
+  - type: input
+    id: book
+    attributes:
+      label: Book
+      description: Title, edition and publisher. Write "private document" if you cannot name it.
+      placeholder: "Example Book, 2nd edition, Example Press"
+    validations:
+      required: true
+  - type: input
+    id: page
+    attributes:
+      label: Page
+      description: The page number that your PDF viewer shows, not the number printed on the page.
+      placeholder: "PDF page 142"
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is wrong?
+      multiple: true
+      options:
+        - Code - wrong or missing characters
+        - Code - wrong indentation
+        - Code - not in a code block, or split or joined wrongly
+        - Table
+        - Equation
+        - Diagram or image
+        - Text is missing or in the wrong order
+        - Headings or chapter split
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What the PDF shows
+      description: Only the lines that matter. Spaces are kept as you type them.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What pdf2wiki wrote
+      description: The same lines from the Markdown file, without the ``` lines around a code block.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: marker
+    attributes:
+      label: Is there a code-verify comment above the block?
+      description: Look in the Markdown source. The comment starts with `<!--` and does not show in a preview.
+      options:
+        - "Yes"
+        - "No"
+        - Not a code block
+        - I do not know
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How did you convert it?
+      options:
+        - Local GPU
+        - Remote GPU (--remote)
+        - Hybrid pass on a server (--hybrid-server-url)
+        - Cloud, merge (--mineru-cloud --cloud-model merge)
+        - Cloud, one pass (--mineru-cloud)
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: From `pdf2wiki --version` and `mineru --version`. In cloud mode, only the first.
+      placeholder: "pdf2wiki 0.5.1, mineru 3.4.2"
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: >-
+        For example, a small crop of the wrong part of the page, or other pages with the same problem.
+        Remove personal data, such as your name in a file path or a watermark.
+    validations:
+      required: false

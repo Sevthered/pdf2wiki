@@ -11,7 +11,8 @@ All notable changes to this project are documented here. The format is based on
   passes disagreed on a code block, `convert` always kept the pipeline tokens. But the pipeline pass can
   lose characters that the PDF has: `17 / 3` became `17 3`, and closing quotes and `...` prompts were
   lost. Now `convert` compares the hybrid code with the PDF text layer. When each line agrees, the block
-  gets the characters of the PDF with the indentation of the hybrid code, and no divergence comment. A
+  gets the characters of the PDF with the indentation of the hybrid code, also after a `...` prompt, and no
+  divergence comment. A
   comment tells when only the VLM gives the indentation. In all other cases nothing changes. The rule applies to local and cloud mode. The merge reports it as
   `code_hybrid_vouched`.
 - **Code indentation from the PDF text layer (#183).** The pipeline pass removes the leading

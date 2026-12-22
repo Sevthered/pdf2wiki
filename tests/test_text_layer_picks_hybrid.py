@@ -150,6 +150,37 @@ def test_the_code_has_the_characters_of_the_pdf_not_of_the_vlm(pdf, vlm):
     assert b.code_body == f"```sh\n{pdf}\n\n  {LOST[0]}\n```"  # fence, blank line, indentation
 
 
+def test_nested_code_after_a_prompt_keeps_its_indentation():
+    """The PDF places the code after `...` by position: the text layer has fragments, no spaces."""
+    rows = [
+        (200, 110, ">>> for x in a:", 1.0, 0),
+        (110, 125, "...", 1.0, 0),
+        (300, 125, "if x:", 1.0, 0),
+    ]
+    rows += [(110, 140, "...", 1.0, 0), (320, 140, "print(x, 'a b')", 1.0, 0)]
+    hybrid = ">>> for x in a:\n...     if x:\n...         print(x, 'a b')"
+    final, st = m.merge(
+        [code(">>> for x in a:\nif x:\nprint(x, 'a b')")],
+        [code(hybrid)],
+        set(),
+        lines_at=lambda p, bb: rows,
+    )
+    assert st["code_hybrid_vouched"] == 1 and final[0]["code_body"] == hybrid
+
+
+@pytest.mark.parametrize("pdf", ["s = 'a  b'", "x = 1  # don't  stop", "...     return x"])
+def test_the_length_of_spaces_that_the_pdf_draws_comes_from_the_pdf(pdf):
+    vlm = " ".join(pdf.split())
+    b, st = run(f"{pdf}\n{LOST[1]}", f"{vlm}\n{LOST[0]}", [pdf, LOST[0]])
+    assert st["code_hybrid_vouched"] == 1 and b.code_body.split("\n")[0] == pdf
+
+
+def test_a_string_beside_a_gap_keeps_the_spaces_of_the_pdf():
+    rows = [(110, 110, "...", 1.0, 0), (300, 110, "x = 'a  b' / 2", 1.0, 0)]
+    out = m.settle_by_text_layer("x = 'a  b' 2", "...     x = 'a b' / 2", rows)
+    assert out == "... x = 'a  b' / 2"
+
+
 def test_an_indentation_that_only_the_vlm_gives_has_a_comment():
     pdf = ["a:", "b: 1 / 2"]
     b, _ = run("a:\nb: 1 2", "a:\n  b: 1 / 2", pdf)

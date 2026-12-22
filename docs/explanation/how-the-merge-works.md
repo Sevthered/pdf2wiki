@@ -47,7 +47,8 @@ listing numbers, captions, and markdown escapes stripped; long base64/key blobs 
 
 The comparison uses the text-layer lines inside the box of the pipeline block. The hybrid body must be
 equal to all of them, line by line. Spaces next to a symbol can differ, because the output has the spaces
-of the PDF. The pipeline body must
+of the PDF. But a PDF can place text by position and draw no spaces, as in the nested code after a `...`
+prompt. The length of such a gap comes from the hybrid body. The pipeline body must
 be the same lines with characters missing. Thus a swap never loses or repeats a line, also when the two
 passes split a listing differently or a listing runs over a page break.
 

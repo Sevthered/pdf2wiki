@@ -1056,9 +1056,12 @@ def text_layer_lines(doc: Any, say: Callable[[str], None]) -> LinesAt:
     return lines_at
 
 
-def join_rows(rows: list[Row], tol: float = 4) -> str:
+JOINT = "\x1f"  # a gap between two fragments of a text-layer line; Python takes it as whitespace
+
+
+def join_rows(rows: list[Row], tol: float = 4, sep: str = " ") -> str:
     """Text-layer rows as text: top to bottom, fragments on one baseline (center y within `tol`)
-    joined left to right."""
+    joined left to right with `sep`."""
     lines: list[tuple[float, list[Row]]] = []
     for r in sorted(rows, key=lambda r: (r[1], r[0])):
         if lines and abs(lines[-1][0] - r[1]) <= tol:
@@ -1066,7 +1069,7 @@ def join_rows(rows: list[Row], tol: float = 4) -> str:
         else:
             lines.append((r[1], [r]))
     return "\n".join(
-        " ".join(x[2] if i == 0 else x[2].strip() for i, x in enumerate(sorted(frags)))
+        sep.join(x[2] if i == 0 else x[2].strip() for i, x in enumerate(sorted(frags)))
         for _, frags in lines
     )
 
@@ -1910,6 +1913,24 @@ def _word_key(line: str) -> str:
     return re.sub(r"(?<!\w) | (?!\w)", "", " ".join(line.translate(INVISIBLE).split()))
 
 
+QUOTED = re.compile(r""" "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' """, re.X)
+
+
+def _spaces_from_hybrid(row: str, line: str) -> str:
+    """`row` is a text-layer line, `line` the hybrid line with the same code. A PDF can place parts of
+    a line by position, with no spaces between them, as after the `...` prompt of nested code. The
+    length of such a gap (JOINT) is not in the text, so the line comes from the hybrid when only the
+    length of runs of spaces differs. In a string, the length is a value: then the PDF text stays."""
+    text = row.replace(JOINT, " ")
+    if (
+        JOINT not in row
+        or text.split() != line.split()
+        or QUOTED.findall(text) != QUOTED.findall(line)
+    ):
+        return text
+    return line.strip()
+
+
 def _is_subsequence(short: str, long: str) -> bool:
     it = iter(long)
     return all(c in it for c in short)
@@ -1927,7 +1948,8 @@ def _code_line_numbers(lines: list[str]) -> list[int]:
 def settle_by_text_layer(pipe_body: str, hybrid_body: str, rows: list[Row]) -> str | None:
     """The passes disagree, and one of them is wrong (#192). `rows` = the text-layer lines inside the
     box of the PIPELINE block. When they confirm the hybrid body, return the code: the characters of
-    the PDF, with the indentation, blank lines and fence of the hybrid. Else None.
+    the PDF, with the indentation, blank lines and fence of the hybrid. Else None. The length of a gap
+    that the PDF does not draw comes from the hybrid too (see _spaces_from_hybrid).
 
     - Each hybrid line must be a row, in order, and no row is left. Thus the code cannot lose a line
       of this block, or get a line of another one, when the passes split a listing differently.
@@ -1937,7 +1959,7 @@ def settle_by_text_layer(pipe_body: str, hybrid_body: str, rows: list[Row]) -> s
     # callouts go line by line: a circled digit on one line says nothing about `return b` on another
     want = [
         t
-        for ln in strip_listing_numbers(join_rows(rows)).split("\n")
+        for ln in strip_listing_numbers(join_rows(rows, sep=JOINT)).split("\n")
         if (t := strip_callouts(ln.translate(INVISIBLE).translate(SPACES)).strip())
     ]
     out = hybrid_body.split("\n")
@@ -1945,10 +1967,12 @@ def settle_by_text_layer(pipe_body: str, hybrid_body: str, rows: list[Row]) -> s
     if not want or len(want) != len(idx):
         return None
     for i, row in zip(idx, want, strict=True):
-        line = strip_callouts(out[i].translate(SPACES))
-        if _word_key(row) not in (_word_key(line), _word_key(MD_ESCAPE.sub(r"\1", line))):
+        line = strip_callouts(out[i].translate(INVISIBLE).translate(SPACES))
+        if _word_key(row) != _word_key(line):
+            line = MD_ESCAPE.sub(r"\1", line)
+        if _word_key(row) != _word_key(line):
             return None
-        out[i] = line[: len(line) - len(line.lstrip())] + row
+        out[i] = line[: len(line) - len(line.lstrip())] + _spaces_from_hybrid(row, line)
     pipe = pipe_body.split("\n")
     kept = strip_listing_numbers(
         "\n".join(SUB_SUP.sub("", pipe[i]) for i in _code_line_numbers(pipe))

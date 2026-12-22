@@ -334,6 +334,23 @@ def test_a_pdf_that_is_gone_does_not_blame_the_passes(pdf, tmp_path, monkeypatch
     assert ok is False and "cannot open PDF" in last and "elete" not in last
 
 
+def test_a_pdf_that_is_gone_after_the_merge_does_not_blame_the_passes(pdf, tmp_path, monkeypatch):
+    from pdf2wiki.convert import merge as cm
+
+    real = cm.merge
+
+    def merge(*a, **k):
+        os.remove(pdf)  # the last moment before pdf2wiki reads the text layer for the indentation
+        return real(*a, **k)
+
+    monkeypatch.setattr(cm, "merge", merge)
+    blocks = [{"type": "text", "text": "x", "page_idx": 0, "bbox": [0, 0, 9, 9]}]
+    zbytes = _zip(full__md="# Book\n", x_content_list__json=json.dumps(blocks))
+    ok, log = _convert(pdf, tmp_path, monkeypatch, zbytes=zbytes, merge=True)
+    last = log.splitlines()[-1]
+    assert ok is False and "cannot open PDF" in last and "elete" not in last
+
+
 def test_a_normal_message_is_not_changed():
     text = "Is the file OK? No: a=b, 50% done. See https://mineru.net/doc"
     assert cloud._plain(text) == text

@@ -93,6 +93,14 @@ comment, so that a downstream reader or a human can reconcile the two:
 A second marker flags a block whose tokens agreed but whose hybrid indentation failed a Python
 `ast.parse` sanity check. A third marker, `code from the hybrid VLM only`, flags code that only the
 VLM read: the PDF has no monospace text layer there to check the tokens. Verify these blocks first.
+
+When the PDF text layer gives the indentation of a diverged block, the first marker says
+`showing pipeline tokens indented from the PDF text layer`. A fourth marker,
+`indented from the PDF text layer; still fails a Python parse check`, flags a block that the text
+layer indented but that does not parse before or after. When the text layer gives the indentation,
+the second marker does not appear. When each line of a VLM-only block matches the text layer, the
+third marker does not appear.
+
 These comments are invisible in rendered Markdown. See
 [how the merge works](../explanation/how-the-merge-works.md#code-token-verify).
 
@@ -108,6 +116,20 @@ These comments are invisible in rendered Markdown. See
 | `code_indent_flagged` | Verified blocks whose hybrid indentation looked suspect (marked). |
 | `code_textlayer` | Code blocks from the layout relabel, with tokens and indentation from the PDF text layer. |
 | `code_hybrid_only` | Code blocks from the layout relabel with no text layer to check them (marked). |
+
+The log line `text-layer indent:` counts the result for each code block after the merge:
+
+| Result | Meaning |
+|--------|---------|
+| `fixed` | The text layer gave a different indentation. The block uses it. |
+| `same` | The text layer gave the indentation that the block has. |
+| `fixed_unparsed`, `same_unparsed` | As `fixed` and `same`, but the block does not parse before or after (marked). |
+| `partial` | A line has no twin in the text layer, or two twins have different nesting. No change. |
+| `noindent` | The text layer is flat. No change. |
+| `suspect` | The block parses, but not with the text-layer indentation. No change. |
+| `tabs` | The text layer or the block has tab indentation. No change. |
+| `nomono` | The page has no monospace text. No change. |
+| `nopage` | The block has no page number. No change. |
 | `eq_to_code` / `eq_to_figure` / `code_split` / `refused` | Layout relabel: equations that became code or a figure, code blocks split into hybrid parts, relabels refused. |
 | `box_to_text` | Layout relabel: theorem, definition and example boxes that changed from a code block to hybrid text. |
 | `blocks` | U+FFFD repair: blocks with a U+FFFD in their text, code or list items. |

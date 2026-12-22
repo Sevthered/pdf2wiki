@@ -1744,7 +1744,7 @@ def mark_unreadable(final: list[dict[str, Any]], doc: Any, say: Callable[[str], 
             continue
         p = int(b["abs_page"]) if b.get("abs_page") is not None else -1
         g = glyphs(p)
-        if g == (0, 0) and glyphs(p + 1) != (0, 0):
+        if p >= 0 and g == (0, 0) and glyphs(p + 1) != (0, 0):
             p, g = p + 1, glyphs(p + 1)
         if g and g.shown and not g.blank:
             for f, v in found.items():

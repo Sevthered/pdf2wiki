@@ -135,6 +135,13 @@ def test_a_block_that_runs_over_a_page_break(tmp_path):
     assert count == 1 and "page(s) 2:" in said[0]
 
 
+def test_a_block_with_no_page_does_not_take_the_first_page(tmp_path):
+    blocks = [_block(None, type="text", text=NUL)]
+    count, said = _mark(_pdf(tmp_path, SHOWN), blocks)
+    assert count == 0 and blocks[0]["text"] == NUL
+    assert len(said) == 1 and "1 unreadable character(s) stay" in said[0]
+
+
 def test_a_page_that_cannot_be_read_is_said(tmp_path, monkeypatch):
     def broken(page):
         raise RuntimeError("damaged")

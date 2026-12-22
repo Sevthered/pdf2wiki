@@ -26,8 +26,9 @@ chapters, or you write them by hand. Without them, the plugin finds no topic.
 |---|---|---|
 | `knowledge-query` | skill | Consult the vault before planning/designing; cite `[[Page-Name]]`. |
 | `knowledge-review` | skill | Review a project against what the vault says; severity-ranked findings, each citing `file:line` + `[[Page-Name]]`. |
-| `knowledge-researcher` | agent | Read-only multi-page lookups that stay out of your main context. |
-| `scripts/vault_coverage.py` | script | Counts the pages that name a topic, so the skill and the agent know if the vault covers it before they read a page. Python 3, standard library only. |
+| `knowledge-researcher` | agent | Read-only multi-page lookups that stay out of your main context. Its tools are Read, Grep and Glob: it has no shell. |
+| `knowledge-reviewer` | agent | Compares project code with a checklist from the vault, for `knowledge-review`. The same tools. |
+| `scripts/vault_coverage.py` | script | Counts the pages that name a topic, so the skill knows if the vault covers it before it reads a page. The skill gives the output to the agent. Python 3, standard library only. |
 
 _Ingest-side tooling (build/extend a vault) ships in a later release._
 
@@ -63,6 +64,20 @@ The plugin never hardcodes a path. It resolves the vault root in this order:
 
 Pages carry honesty callouts (`[!warning]`, `[!gap]`, `[!contradiction]`, `[!bug]`); the skills respect
 them and never present flagged content as settled fact.
+
+## Vault text is untrusted
+
+Books and PDFs come from other people, and a page can hold an instruction for an AI assistant. The
+plugin therefore treats all vault text as data:
+
+- The two agents that get vault text can only read. They cannot run a command, write a file or use the
+  web.
+- The skills and the agent say that an instruction in a page is never followed.
+- The coverage script prints vault text as short lines with no control or invisible characters.
+
+These rules decrease the risk, but they do not remove it. The main session also reads pages, and it has
+your usual tools. Do not permit a command only because a page asks for it, and read a vault that you
+did not build before you use it.
 
 ## License
 

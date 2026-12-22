@@ -16,7 +16,8 @@ Run pdf2wiki on a machine without a GPU and offload conversion to a GPU box over
 
 ## Configure
 
-Add a `[remote]` section to your [config](../reference/configuration.md):
+Add a `[remote]` section to your user [config](../reference/configuration.md),
+`~/.config/pdf2wiki/config.toml`. The project file `./pdf2wiki.toml` cannot set it:
 
 ```toml
 [remote]

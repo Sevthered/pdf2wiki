@@ -33,6 +33,8 @@ from dataclasses import asdict, dataclass
 from typing import Any
 from urllib.parse import urlparse
 
+from .config import USER_CONFIG
+
 OK, WARN, FAIL, SKIP = "ok", "warn", "fail", "skip"
 
 MIN_VRAM_MIB = 8192  # MinerU's hybrid pass needs about 8 GB
@@ -133,6 +135,18 @@ def check_config(report: Any, explicit: bool | None = None) -> list[Check]:
                     f"wrong {p.kind} in {p.path}: {p.message}; every other command stops on "
                     "this value (doctor goes on with the default)",
                     fix,
+                )
+            )
+        elif p.kind == "untrusted":
+            out.append(
+                Check(
+                    "core",
+                    "config",
+                    FAIL,
+                    f"{p.path}: [{p.section}] {p.key} is not allowed in the project file; every "
+                    "other command stops on this key (doctor goes on without it)",
+                    f"move the key to {USER_CONFIG}, or run each command with --config {p.path} "
+                    "if you trust the file",
                 )
             )
     for w in getattr(report, "warnings", []):
@@ -254,7 +268,7 @@ def check_mineru_binary(cfg: Any, other_path: bool) -> tuple[Check, str | None]:
     except FileNotFoundError:
         return missing(
             "mineru not found on PATH and [mineru].binary is not set",
-            "install MinerU, or set [mineru].binary in pdf2wiki.toml",
+            f"install MinerU, or set [mineru].binary in {USER_CONFIG}",
         )
     if not (os.path.isfile(path) and os.access(path, os.X_OK)):
         return missing(f"{path} is not an executable file", "correct [mineru].binary")

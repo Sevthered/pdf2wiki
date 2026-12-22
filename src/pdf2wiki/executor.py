@@ -37,9 +37,9 @@ def validate_host(host: str) -> str:
     """Refuse an ssh destination that ssh would read as an option or as several words.
 
     The host comes from config or --remote and reaches ssh and scp as an argument. A value that
-    starts with `-` is an option to ssh: `-oProxyCommand=...` in a cloned repo's pdf2wiki.toml
-    would run a command. Whitespace and control characters have no place in a destination
-    either. Returns the host unchanged when it is fine."""
+    starts with `-` is an option to ssh: `-oProxyCommand=...` in a config file would run a
+    command. Whitespace and control characters have no place in a destination either. Returns the
+    host unchanged when it is fine."""
     if (
         not host
         or host.startswith("-")

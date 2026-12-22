@@ -9,8 +9,8 @@ host. It prints a fix for each failed check. Add `--remote HOST` to check the GP
 
 **Symptom:** `convert` fails with a `FileNotFoundError` that names `mineru`.
 
-**Fix:** MinerU is not on your `PATH`. Either add it, or set the explicit path in
-[config](../reference/configuration.md):
+**Fix:** MinerU is not on your `PATH`. Either add it, or set the explicit path in your user
+[config](../reference/configuration.md), `~/.config/pdf2wiki/config.toml`:
 
 ```toml
 [mineru]

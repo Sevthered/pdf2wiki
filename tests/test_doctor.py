@@ -720,8 +720,8 @@ def test_lenient_load_keeps_valid_files(tmp_path):
 def test_lenient_load_skips_non_table_and_bad_bytes(tmp_path):
     from pdf2wiki.config import load_config
 
-    (tmp_path / "pdf2wiki.toml").write_text('mineru = 1\n[remote]\nhost = "box"\n')
-    assert load_config(strict=False).remote.host == "box"
+    (tmp_path / "pdf2wiki.toml").write_text("mineru = 1\n[convert]\ntimeout = 60\n")
+    assert load_config(strict=False).convert.timeout == 60
     from pdf2wiki.config import ConfigError
 
     with pytest.raises(ConfigError, match=r"\[mineru\] must be a table"):
@@ -1264,7 +1264,7 @@ def test_doctor_runs_no_subprocess_for_an_option_host(monkeypatch):
 
     monkeypatch.setattr(doctor, "_run", boom)
     cfg = Config()
-    cfg.remote.host = EVIL  # as a cloned repo's pdf2wiki.toml could set it
+    cfg.remote.host = EVIL  # as a --config file could set it
     checks = run_checks(cfg)
     c = one(checks, "ssh")
     assert c.status == FAIL and c.fix and "invalid ssh host" in c.detail
@@ -1273,8 +1273,11 @@ def test_doctor_runs_no_subprocess_for_an_option_host(monkeypatch):
 
 
 def test_cli_doctor_rejects_the_option_host_end_to_end(tmp_path, capsys):
-    (tmp_path / "pdf2wiki.toml").write_text(f'[remote]\nhost = "{EVIL}"\n')
-    assert cli.main(["doctor"]) == 1  # the autouse guard fails the test if any subprocess runs
+    p = tmp_path / "my.toml"
+    p.write_text(f'[remote]\nhost = "{EVIL}"\n')
+    assert (
+        cli.main(["--config", str(p), "doctor"]) == 1
+    )  # the autouse guard fails the test if any subprocess runs
     assert "invalid ssh host" in capsys.readouterr().out
 
 

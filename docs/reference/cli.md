@@ -12,7 +12,9 @@ pdf2wiki [--version] [--config PATH] <command> ...
 `--config PATH` points at an explicit config TOML. A path that does not exist is an error (exit 2).
 Without it,
 pdf2wiki reads `~/.config/pdf2wiki/config.toml` and then `./pdf2wiki.toml`, over the built-in defaults.
-The project file wins. See [configuration](configuration.md).
+The project file wins, but it can set
+[only some of the keys](configuration.md#keys-that-the-project-file-can-set).
+See [configuration](configuration.md).
 
 **Dry-run convention:** mutating commands default to dry-run and require `--apply` to write. The
 exceptions are `convert` and `qa`, whose purpose is to produce new artifacts in their own output
@@ -302,7 +304,8 @@ The command checks these groups:
 
 - **core:** Python, pdf2wiki, and PyMuPDF versions. The config files that were read. A `--config` path
   that does not exist is a failure. An inline `[mineru_cloud].token` is a warning in any config file
-  but the user file. An unknown section or key is a warning.
+  but the user file. An unknown section or key is a warning. A key that the project file cannot set
+  is a failure.
 - **local convert:** The MinerU binary and version. Whether the MinerU torch sees CUDA. The GPU
   name and memory. A C compiler. A workdir with no names that shadow the standard library, and no other
   Python modules. Free disk space. On other systems than Linux, the group is one `skip` line. When

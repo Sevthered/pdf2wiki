@@ -67,7 +67,9 @@ The pipeline pass runs locally. The hybrid pass calls the server (`hybrid-http-c
 appends the OpenAI path itself — pass the **base** URL (`http://host:30000`), not `/v1/...`. `--effort`
 and image analysis are preserved, so Mermaid and chart transcription still work.
 
-You can also set it in [config](../reference/configuration.md) instead of the flag:
+You can also set it in your user [config](../reference/configuration.md),
+`~/.config/pdf2wiki/config.toml`, instead of the flag. The project file `./pdf2wiki.toml` cannot
+set it:
 
 ```toml
 [mineru]

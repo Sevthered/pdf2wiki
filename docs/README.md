@@ -22,6 +22,7 @@ For when you already know the tool and need to accomplish something.
 - [Run a batch](how-to/run-a-batch.md)
 - [QA a conversion](how-to/qa-a-conversion.md)
 - [Compare the output of two versions](how-to/compare-two-versions.md) — the release check
+- [Measure how accurate the code is](how-to/measure-code-accuracy.md) — a public test with three free books
 - [Export and check the code listings of a book](how-to/export-code-listings.md)
 - [Configure a remote GPU host](how-to/set-up-remote-gpu.md) *(experimental)*
 - [Offload the hybrid pass to a server](how-to/offload-hybrid-to-a-server.md) — no local GPU

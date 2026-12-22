@@ -53,6 +53,9 @@ uv run pytest -q
 Tests live in `tests/` and use synthetic fixtures (no PDFs, no network, no GPU). Please add or update
 tests for any behavior change and keep the suite green.
 
+A change to the code of a converted book has a second check:
+[measure how accurate the code is](docs/how-to/measure-code-accuracy.md).
+
 ## Lint & license compliance
 
 CI runs `ruff check` (with the `flake8-bandit` security-lint rules, `S`), `ruff format --check`,

@@ -107,6 +107,14 @@ characters above U+FFFF in the text layer. The converter only counts
 the U+FFFD characters in captions, tables and equations, because their text is not in the order of
 the text layer.
 
+A PDF can also draw a glyph that has no character, because the font of the book did not have it. The
+text layer then gives U+0000. The character is not in the PDF, so the converter cannot restore it. It
+looks at the page instead. When the page shows each of these glyphs, such as "missing glyph" boxes, the
+converter writes a visible U+FFFD for each, and the log gives the number and the pages. When all of
+them print as nothing, the U+0000 characters of that page stay, and
+[`illegal_codepoints`](../reference/phase5-steps.md) drops them in phase 5. When a page has both kinds,
+nothing changes and the log gives a warning.
+
 ## The coverage gate
 
 Before merging, the converter checks that every page carrying real text (more than 50 characters in the

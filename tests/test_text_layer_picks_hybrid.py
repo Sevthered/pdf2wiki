@@ -150,6 +150,90 @@ def test_the_code_has_the_characters_of_the_pdf_not_of_the_vlm(pdf, vlm):
     assert b.code_body == f"```sh\n{pdf}\n\n  {LOST[0]}\n```"  # fence, blank line, indentation
 
 
+def at(col, y, text, mono=1.0):
+    """A fragment that the PDF places at character column `col`: 6 pt for each character."""
+    return m.Row(100 + col, y, text, mono, 0, 72 + 6 * col, 6)
+
+
+@pytest.mark.parametrize("gap", [5, 1])  # the VLM can have the nesting right or wrong
+def test_the_nesting_after_a_prompt_is_the_one_on_the_page(gap):
+    rows = [at(0, 110, ">>> for x in a:"), at(0, 125, "..."), at(8, 125, "if x:")]
+    rows += [at(0, 140, "..."), at(12, 140, "print(x, 'a b')")]
+    hybrid = f">>> for x in a:\n...{' ' * gap}if x:\n...{' ' * gap}print(x,'a b')"
+    out = m.settle_by_text_layer(">>> for x in a:\nif x:\nprint(x, 'a b')", hybrid, rows)
+    assert out == ">>> for x in a:\n...     if x:\n...         print(x, 'a b')"
+
+
+@pytest.mark.parametrize(
+    ("frags", "line"),
+    [
+        ([at(0, 110, "..."), at(3, 110, "     x = 1")], "...     x = 1"),  # drawn spaces
+        ([at(0, 110, "print('a"), at(14, 110, "b')")], "print('a      b')"),  # a gap in a string
+        ([at(0, 110, "x   =   1"), at(12, 110, "# c")], "x   =   1   # c"),
+        ([at(0, 110, "@", 0.0), at(1, 110, "dataclass")], "@dataclass"),  # a symbol of another font
+        ([at(0, 110, "a", 0.0), at(5, 110, "b", 0.0)], "a\x1fb"),  # no character width
+    ],
+)
+def test_a_gap_has_the_length_that_the_page_shows(frags, line):
+    assert m.join_fragments(frags) == line
+
+
+def test_a_gap_of_unknown_length_keeps_the_pipeline_and_the_warning():
+    rows = [at(0, 110, "...", 0.0), at(8, 110, "x = 1 / 2", 0.0)]
+    assert m.settle_by_text_layer("x = 1 2", "...     x = 1 / 2", rows) is None
+
+
+@pytest.mark.parametrize("pdf", ["s = 'a  b'", "x = 1  # don't  stop", "...     return x"])
+def test_the_length_of_spaces_that_the_pdf_draws_comes_from_the_pdf(pdf):
+    vlm = " ".join(pdf.split())
+    b, st = run(f"{pdf}\n{LOST[1]}", f"{vlm}\n{LOST[0]}", [pdf, LOST[0]])
+    assert st["code_hybrid_vouched"] == 1 and b.code_body.split("\n")[0] == pdf
+
+
+def test_a_width_that_is_only_an_average_is_not_used():
+    code_row = m.Row(100, 95, "y = 2", 1.0, 0, 72, 6)
+    mixed = m.Row(100, 110, "x = f(a) (illi)", 0.7, 0, 72, 4.8)  # 72 pt wide, a Times tail
+    cjk = m.Row(100, 110, "s = '\u65e5\u672c'", 1.0, 0, 72, 60 / 8)  # 60 pt wide
+    for a, end in ((mixed, 144), (cjk, 132)):
+        b = m.Row(200, 110, "# c", 0.0, 0, end + 48, 5)  # 48 pt: 8 columns
+        assert m.join_fragments([a, b]) == a.text + "\x1f# c"
+        assert m.join_fragments([a, b], m._char_width(code_row)) == a.text + " " * 8 + "# c"
+
+
+def test_a_gap_before_a_callout_marker_does_not_matter():
+    rows = [at(0, 110, "x = 1 / 2", 0.0), at(20, 110, "①", 0.0)]
+    assert m.settle_by_text_layer("x = 1 2", "x = 1 / 2", rows) == "x = 1 / 2"
+
+
+def test_a_line_of_zero_width_characters_does_not_cost_the_page():
+    def line(text):
+        span = {"text": text, "font": "Courier", "flags": 8}
+        return {"spans": [span], "bbox": (72, 90, 72 + 6 * len(text), 100)}
+
+    class Page:
+        rotation = 0
+        rect = type("R", (), {"width": 600, "height": 800})
+
+        def get_text(self, _):
+            return {"blocks": [{"lines": [line("x = 1"), line("\u200b")]}]}
+
+    class Doc(list):
+        page_count = 1
+
+    said = []
+    assert [r.text for r in m.page_lines(Doc([Page()]), 0, {}, said.append)] == ["x = 1"]
+    assert not said
+
+
+def test_the_gap_after_a_printed_line_number_does_not_matter():
+    code_lines = ["a = 1 / 2", "b = 2", "c = 3"]
+    rows = []
+    for i, t in enumerate(code_lines):
+        rows += [at(0, 110 + 15 * i, str(i + 1), 0.0), at(4, 110 + 15 * i, t, 0.0)]
+    out = m.settle_by_text_layer("a = 1 2\nb = 2\nc = 3", "\n".join(code_lines), rows)
+    assert out == "\n".join(code_lines)
+
+
 def test_an_indentation_that_only_the_vlm_gives_has_a_comment():
     pdf = ["a:", "b: 1 / 2"]
     b, _ = run("a:\nb: 1 2", "a:\n  b: 1 / 2", pdf)

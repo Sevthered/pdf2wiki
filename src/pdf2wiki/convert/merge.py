@@ -35,7 +35,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 from .. import bookmeta
@@ -976,9 +976,20 @@ SPACES = dict.fromkeys(
 ALGO_OPEN = re.compile(r"\s*<div\b[^>]*\bmineru-algorithm\b[^>]*>\s*$")
 COMMENT_START = re.compile(r"\s*(#|//|/\*|--|;|%)")  # a code comment, in any font
 
-# One text-layer line: (center x, center y, text, monospace share 0..1, text-layer block number).
-# Centers are in MinerU's 0-1000 page frame.
-Row = tuple[float, float, str, float, int]
+
+class Row(NamedTuple):
+    """One text-layer line. The center is in MinerU's 0-1000 page frame; x0 (the left edge of the
+    text) and adv (the width of one character) are in points, and adv is 0 when they are not known."""
+
+    x: float
+    y: float
+    text: str
+    mono: float  # monospace share, 0..1
+    block: int  # text-layer block number
+    x0: float = 0
+    adv: float = 0
+
+
 LinesAt = Callable[[int, list[float]], list[Row]]
 
 
@@ -1029,11 +1040,13 @@ def page_lines(
                                 for s in spans
                                 if s.get("flags", 0) & 8 or MONO_FONT.search(s["font"])
                             )  # flag bit 3 = the font says it is monospaced
-                            text = "".join(s["text"] for s in spans).translate(INVISIBLE).rstrip()
+                            raw = "".join(s["text"] for s in spans).translate(INVISIBLE)
                             x0, y0, x1, y1 = ln["bbox"]
-                            rows.append(
-                                ((x0 + x1) * 500 / w, (y0 + y1) * 500 / h, text, mono / chars, bi)
-                            )
+                            cx, cy = (x0 + x1) * 500 / w, (y0 + y1) * 500 / h
+                            if not raw.strip():  # only zero-width characters
+                                continue
+                            adv = (x1 - x0) / len(raw)
+                            rows.append(Row(cx, cy, raw.rstrip(), mono / chars, bi, x0, adv))
             except Exception as e:  # an unreadable page must not stop the book; said, not hidden
                 say(f"text layer: page {pno} unreadable, skipped: {e!r}")
                 rows = []
@@ -1056,25 +1069,48 @@ def text_layer_lines(doc: Any, say: Callable[[str], None]) -> LinesAt:
     return lines_at
 
 
-def join_rows(rows: list[Row], tol: float = 4) -> str:
-    """Text-layer rows as text: top to bottom, fragments on one baseline (center y within `tol`)
-    joined left to right."""
+def _baselines(rows: list[Row], tol: float = 4) -> list[list[Row]]:
+    """Rows top to bottom; the fragments on one baseline (center y within `tol`) left to right."""
     lines: list[tuple[float, list[Row]]] = []
-    for r in sorted(rows, key=lambda r: (r[1], r[0])):
-        if lines and abs(lines[-1][0] - r[1]) <= tol:
+    for r in sorted((Row(*r) for r in rows), key=lambda r: (r.y, r.x)):
+        if lines and abs(lines[-1][0] - r.y) <= tol:
             lines[-1][1].append(r)
         else:
-            lines.append((r[1], [r]))
-    return "\n".join(
-        " ".join(x[2] if i == 0 else x[2].strip() for i, x in enumerate(sorted(frags)))
-        for _, frags in lines
-    )
+            lines.append((r.y, [r]))
+    return [sorted(frags) for _, frags in lines]
+
+
+UNKNOWN_GAP = "\x1f"  # whitespace for Python, so strip_listing_numbers removes it with the number
+
+
+def _char_width(r: Row) -> float:
+    """The width of one character, when each character of the row has it, else 0: a row with some
+    proportional text, or with double-width (CJK) characters, only has an average."""
+    wide = any(unicodedata.east_asian_width(c) in "WF" for c in r.text)
+    return r.adv if r.mono == 1 and not wide else 0
+
+
+def join_fragments(frags: list[Row], listing_width: float = 0) -> str:
+    """One line from its fragments, with as many spaces in each gap as the page shows. A PDF can place
+    parts of a line by position and draw no spaces, as after the `...` prompt of nested code. The
+    character width is that of a fragment beside the gap, else `listing_width`. With no width, the
+    gap has no length in characters: UNKNOWN_GAP."""
+    out = frags[0].text
+    for a, b in itertools.pairwise(frags):
+        width = _char_width(a) or _char_width(b) or listing_width
+        gap = b.x0 - a.x0 - len(a.text) * a.adv
+        out += (" " * round(gap / width) if width else UNKNOWN_GAP) + b.text
+    return out
 
 
 def code_from_rows(rows: list[Row]) -> str:
     """A code body from text-layer rows. Listing numbers and callout markers go, as on the pipeline
     path."""
-    return strip_callouts(strip_listing_numbers(join_rows(rows)))
+    body = "\n".join(
+        " ".join(f.text if i == 0 else f.text.strip() for i, f in enumerate(frags))
+        for frags in _baselines(rows)
+    )
+    return strip_callouts(strip_listing_numbers(body))
 
 
 def _fence_lang(body: str | None) -> str:
@@ -1935,18 +1971,25 @@ def settle_by_text_layer(pipe_body: str, hybrid_body: str, rows: list[Row]) -> s
       closing quote, a `/`, a `...` prompt), and <sup> tags. When it holds anything else, its box
       does not cover it (a listing that runs over a page break), and the swap would delete code."""
     # callouts go line by line: a circled digit on one line says nothing about `return b` on another
+    widths = sorted(w for r in rows if (w := _char_width(Row(*r))))
+    width = widths[len(widths) // 2] if widths else 0
+    text = strip_listing_numbers("\n".join(join_fragments(f, width) for f in _baselines(rows)))
     want = [
         t
-        for ln in strip_listing_numbers(join_rows(rows)).split("\n")
+        for ln in text.split("\n")
         if (t := strip_callouts(ln.translate(INVISIBLE).translate(SPACES)).strip())
     ]
+    if any(UNKNOWN_GAP in ln for ln in want):  # after the numbers and callouts, whose gaps go too
+        return None
     out = hybrid_body.split("\n")
     idx = _code_line_numbers(out)
     if not want or len(want) != len(idx):
         return None
     for i, row in zip(idx, want, strict=True):
-        line = strip_callouts(out[i].translate(SPACES))
-        if _word_key(row) not in (_word_key(line), _word_key(MD_ESCAPE.sub(r"\1", line))):
+        line = strip_callouts(out[i].translate(INVISIBLE).translate(SPACES))
+        if _word_key(row) != _word_key(line):
+            line = MD_ESCAPE.sub(r"\1", line)
+        if _word_key(row) != _word_key(line):
             return None
         out[i] = line[: len(line) - len(line.lstrip())] + row
     pipe = pipe_body.split("\n")

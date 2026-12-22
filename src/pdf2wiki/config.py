@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import difflib
 import os
+import re
 import shutil
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -121,6 +122,31 @@ class OutputConfig:
 # through, and every book of a batch then failed in phase 5 with the same ValueError.
 _CHOICES: dict[tuple[str, str], tuple[str, ...]] = {("output", "links"): LINK_STYLES}
 
+# The lowest and the highest value of each number. The type check alone let `maxrun = 0` and
+# `seg = 0` through, and `convert` then ran without end. A high limit matters too: a project file must
+# not turn off a timeout or a memory guard. Every number is here (a test asks for it).
+_WEEK = 7 * 24 * 3600  # subprocess raises OverflowError for a timeout above 2,147,483 s
+_RANGES: dict[tuple[str, str], tuple[int, int]] = {
+    ("convert", "timeout"): (1, _WEEK),
+    ("convert", "gap"): (0, 1000),
+    ("convert", "seg"): (1, 10_000),
+    ("convert", "maxrun"): (1, 1000),  # one hybrid run of so many pages is already too large
+    ("convert", "tiny_px2"): (0, 100_000_000),
+    ("qa", "dpi"): (1, 1200),  # the memory for a page grows with the square of it
+    ("qa", "seed"): (-(2**63), 2**64 - 1),
+    ("qa", "pages"): (1, 10_000),
+    ("remote", "connect_timeout"): (1, 3600),
+    ("remote", "convert_timeout"): (1, _WEEK),
+    ("remote", "fetch_timeout"): (1, _WEEK),
+    ("remote", "reap_grace"): (0, _WEEK),
+    ("remote", "max_consec_fail"): (0, 1000),
+    ("mineru_cloud", "poll_timeout"): (1, _WEEK),
+    ("mineru_cloud", "max_pages"): (1, 10_000),
+    ("mineru_cloud", "retries"): (1, 100),
+    ("mineru_cloud", "retry_base_delay"): (0, 3600),
+    ("mineru_cloud", "poll_max_transient"): (0, 1000),
+}
+
 # The only keys that ./pdf2wiki.toml can set. That file comes with the current directory, so it can
 # come from someone else: a cloned repository, an extracted archive. A key that starts a program,
 # or that chooses a server, a token, an ssh host or a folder, must therefore not be here. The user
@@ -219,6 +245,28 @@ class ConfigReport:
     explicit: bool = False  # the path came from --config
 
 
+def _shown(name: str, size: int = 60) -> str:
+    """A name from the file, for a message. A character that is not printable is escaped: it could
+    clear the terminal, or start a line that looks like a message of pdf2wiki."""
+    text = name if name.isprintable() else ascii(name)[1:-1]
+    return text if len(text) <= size else text[: size - 3] + "..."
+
+
+# Control characters, line separators and the characters that change the direction of the text. Not
+# every character that is not printable: the name of a folder can hold a no-break space.
+_CONTROL = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]")
+
+
+def _text_problem(value: Any, untrusted: bool) -> str:
+    """Why a text value, or a text in a list, cannot be used. Commands print these values."""
+    for text in value if isinstance(value, list) else [value]:
+        if isinstance(text, str) and _CONTROL.search(text):
+            return "text without a control character"
+        if isinstance(text, str) and untrusted and len(text) > 100:
+            return "text of 100 characters at most"
+    return ""
+
+
 def _did_you_mean(name: str, known: Any) -> str:
     close = difflib.get_close_matches(name, list(known), n=1)
     return f" (did you mean {close[0]}?)" if close else ""
@@ -279,12 +327,14 @@ def load_config_report(explicit_path: str | None = None, strict: bool = False) -
                 data = tomllib.load(f)
         except (OSError, ValueError) as e:  # ValueError: TOMLDecodeError and UnicodeDecodeError
             report.files.append(ConfigFileInfo(path, True))
-            problem(ConfigProblem(path, "read" if isinstance(e, OSError) else "parse", str(e)))
+            kind = "read" if isinstance(e, OSError) else "parse"
+            problem(ConfigProblem(path, kind, _shown(str(e), 200)))  # it can quote a key
             continue
         report.files.append(ConfigFileInfo(path, True, data))
-        for section, value in data.items():
-            if section in SECTIONS:
+        for raw_section, value in data.items():
+            if raw_section in SECTIONS:
                 continue
+            section = _shown(raw_section)
             # `[[book]]` (a list of tables) is the shape of a batch books file, so it is no typo
             if (
                 section == "book"
@@ -314,6 +364,7 @@ def load_config_report(explicit_path: str | None = None, strict: bool = False) -
             valid = {f.name for f in fields(obj)}
             for key, value in data[section].items():
                 if key not in valid:
+                    key = _shown(key)
                     hint = _did_you_mean(key, sorted(valid))
                     msg = f"unknown key {key} in [{section}]{hint}; pdf2wiki ignores it"
                     report.warnings.append(ConfigProblem(path, "unknown", msg, section, key))
@@ -332,10 +383,18 @@ def load_config_report(explicit_path: str | None = None, strict: bool = False) -
                     msg = f"[{section}] {key} must be {exp}, not {type(value).__name__}"
                     problem(ConfigProblem(path, "type", msg, section, key, exp))
                     continue
+                limits = _RANGES.get((section, key))
+                exp = _text_problem(value, untrusted)
+                if limits is not None and not limits[0] <= value <= limits[1]:  # also stops `nan`
+                    exp = f"from {limits[0]} to {limits[1]}"
+                if exp:
+                    msg = f"[{section}] {key} must be {exp}"
+                    problem(ConfigProblem(path, "value", msg, section, key, exp))
+                    continue
                 choices = _CHOICES.get((section, key))
                 if choices is not None and value not in choices:
                     exp = f"one of {', '.join(choices)}"
-                    msg = f"[{section}] {key} must be {exp}, not {value!r}"
+                    msg = f"[{section}] {key} must be {exp}, not '{_shown(value)}'"
                     problem(ConfigProblem(path, "value", msg, section, key, exp))
                     continue
                 if isinstance(template, float) and isinstance(value, int):

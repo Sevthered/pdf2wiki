@@ -16,6 +16,12 @@ All notable changes to this project are documented here. The format is based on
   key to `~/.config/pdf2wiki/config.toml`, or name the file with `--config pdf2wiki.toml`. `doctor`
   reports the key and does not use it. See
   [configuration](docs/reference/configuration.md#keys-that-the-project-file-can-set).
+- **A number in a config file has a range.** With `seg = 0` or `maxrun = 0`, `convert` ran without end, and a
+  very large `dpi` could fill the memory. A timeout can have 7 days at most. Now each command stops with exit code 2 and names the key and
+  its range. See [configuration](docs/reference/configuration.md#limits-of-the-numbers).
+- **A config file cannot control the terminal.** pdf2wiki printed the name of an unknown key as it was. A
+  project file could thus clear the screen or write a line that looks like a message of pdf2wiki. Now
+  such a character is escaped, and no text value in a config file can hold a control character.
 
 ### Fixed
 - **Chapters inside Parts.** Some books put their chapters under Part bookmarks: the Parts are at

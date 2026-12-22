@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-22
+
 ### Security
 - **The project file `./pdf2wiki.toml` can set only some of the keys.** pdf2wiki reads this file from
   the current directory, so another person can be its author. Before, it could set every key. Now it
@@ -1429,7 +1431,8 @@ Six MEDIUM findings from the same scan:
 - Full documentation set under `docs/` (Diátaxis: tutorials, how-to, reference, explanation) plus an
   arc42/C4 architecture overview.
 
-[Unreleased]: https://github.com/Sevthered/pdf2wiki/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Sevthered/pdf2wiki/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Sevthered/pdf2wiki/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Sevthered/pdf2wiki/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/Sevthered/pdf2wiki/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/Sevthered/pdf2wiki/compare/v0.4.1...v0.4.2

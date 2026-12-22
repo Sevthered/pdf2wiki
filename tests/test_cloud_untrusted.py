@@ -334,21 +334,34 @@ def test_a_pdf_that_is_gone_does_not_blame_the_passes(pdf, tmp_path, monkeypatch
     assert ok is False and "cannot open PDF" in last and "elete" not in last
 
 
-def test_a_pdf_that_is_gone_after_the_merge_does_not_blame_the_passes(pdf, tmp_path, monkeypatch):
+def _convert_and_remove_pdf_in(step, pdf, tmp_path, monkeypatch):
+    """A cloud merge that loses its PDF at the start of `step`, a function of the merge module."""
     from pdf2wiki.convert import merge as cm
 
-    real = cm.merge
+    real = getattr(cm, step)
 
-    def merge(*a, **k):
-        os.remove(pdf)  # the last moment before pdf2wiki reads the text layer for the indentation
+    def gone(*a, **k):
+        os.remove(pdf)
         return real(*a, **k)
 
-    monkeypatch.setattr(cm, "merge", merge)
+    monkeypatch.setattr(cm, step, gone)
     blocks = [{"type": "text", "text": "x", "page_idx": 0, "bbox": [0, 0, 9, 9]}]
     zbytes = _zip(full__md="# Book\n", x_content_list__json=json.dumps(blocks))
-    ok, log = _convert(pdf, tmp_path, monkeypatch, zbytes=zbytes, merge=True)
+    return _convert(pdf, tmp_path, monkeypatch, zbytes=zbytes, merge=True)
+
+
+def test_a_pdf_that_is_gone_before_the_merge_does_not_blame_the_passes(pdf, tmp_path, monkeypatch):
+    # after the table of contents, and before pdf2wiki opens the PDF for its text layer
+    ok, log = _convert_and_remove_pdf_in("detect_watermarks", pdf, tmp_path, monkeypatch)
     last = log.splitlines()[-1]
     assert ok is False and "cannot open PDF" in last and "elete" not in last
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not remove an open file")
+def test_a_pdf_that_is_gone_during_the_merge_does_no_harm(pdf, tmp_path, monkeypatch):
+    # the merge reads the text layer too, so the PDF is open already (#192)
+    ok, log = _convert_and_remove_pdf_in("merge", pdf, tmp_path, monkeypatch)
+    assert ok is True, log
 
 
 def test_a_normal_message_is_not_changed():

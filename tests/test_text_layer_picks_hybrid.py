@@ -1,0 +1,213 @@
+# SPDX-FileCopyrightText: 2026 Sevthered <Sevthered@users.noreply.github.com>
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""When the two passes disagree on a code block, the PDF text layer decides (#192). The pipeline
+pass can lose characters that the PDF has, and the VLM can invent some. The code comes from the
+Python tutorial (code examples: 0BSD), with the errors that MinerU 3.4.2 made on it."""
+
+import json
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from pdf2wiki.config import load_config
+from pdf2wiki.convert import cloud
+from pdf2wiki.convert import merge as m
+from pdf2wiki.convert.block import Block
+
+BOX = [100, 100, 900, 200]
+
+PDF = [
+    ">>> the_world_is_flat = True",
+    ">>> if the_world_is_flat:",
+    '...     print("Be careful not to fall off!")',
+    "...",
+    "Be careful not to fall off!",
+]
+PIPELINE = (  # as MinerU gives it: prompts lost, markdown escapes, trailing spaces
+    ">>> the\\_world\\_is\\_flat = True   \n>>> if the\\_world\\_is\\_flat:   \n"
+    'print("Be careful not to fall off!")   \nBe careful not to fall off!'
+)
+HYBRID = "```txt\n" + "\n".join(PDF) + "\n```"
+
+
+def code(body, box=BOX):
+    return {"type": "code", "code_body": body, "bbox": list(box), "abs_page": 7, "_imgdir": "/x"}
+
+
+def layer(lines, top=110, step=15):
+    """A fake text layer on page 7: one monospace row for each line, from `top` down."""
+    rows = [(300, top + i * step, t, 1.0, 0) for i, t in enumerate(lines)]
+    return lambda page, bb: [r for r in rows if page == 7 and m._in_box(r, bb)]
+
+
+def run(pipe, hybrid, lines, **kw):
+    lines_at = layer(lines) if lines is not None else None
+    final, st = m.merge([code(pipe)], [code(hybrid, **kw)], set(), lines_at=lines_at)
+    return Block.from_dict(final[0]), st
+
+
+def test_the_hybrid_wins_when_only_it_is_the_text_of_the_pdf():
+    b, st = run(PIPELINE, HYBRID, PDF)
+    assert b.code_body == HYBRID and b.code_path == "hybrid_vouched"
+    assert (st["code_hybrid_vouched"], st["code_flagged"]) == (1, 0)
+    assert "code-verify" not in m.render(b)  # the PDF confirms the code: nothing to warn about
+
+
+def test_a_token_that_the_vlm_invented_still_loses():
+    pdf = ["fields = struct.unpack('<IIIHH', data[start:start+16])", "start += 16"]
+    b, st = run("\n".join(pdf), "\n".join(pdf).replace("<IIIHH", "<IIIIHH"), pdf)
+    assert "'<IIIHH'" in b.code_body and b.code_path == "flagged"
+    assert (st["code_hybrid_vouched"], st["code_flagged"]) == (0, 1)
+    assert "code-verify" in m.render(b)
+
+
+def test_both_wrong_keeps_the_pipeline_and_the_warning():
+    pdf = [">>> 17 / 3  # classic division returns a float", "5.666666666666667"]
+    pipe = ">>> 17 3 # classic division returns a float\n5.666666666666667"
+    hybrid = ">>> 17 / 3  # classic division returns a float\n5.6666666666666667"
+    b, st = run(pipe, hybrid, pdf)
+    assert ">>> 17 3 #" in b.code_body and st["code_flagged"] == 1
+
+
+@pytest.mark.parametrize(
+    "hybrid",
+    [
+        "\n".join(PDF[:3]),  # the hybrid block holds only a part of the listing
+        "\n".join([*PDF, ">>> x = 1"]),  # it holds a line of the next listing too
+        "\n".join([PDF[0] + PDF[1], *PDF[2:]]),  # it joined two lines
+        "\n".join([PDF[1], PDF[0], *PDF[2:]]),  # it has them in another order
+    ],
+)
+def test_the_swap_cannot_lose_repeat_join_or_move_a_line(hybrid):
+    b, st = run(PIPELINE, hybrid, PDF)
+    assert b.code_path == "flagged" and st["code_hybrid_vouched"] == 0
+
+
+def test_a_hybrid_block_over_two_listings_replaces_neither():
+    """One hybrid block for two pipeline blocks: with a swap, both would become the whole code."""
+    pdf = [">>> word[:2] + 'py'", "'Pypy'"]
+    a, b = code(">>> word[:2] + 'py", [100, 100, 900, 117]), code("'Pypy", [100, 118, 900, 135])
+    final, st = m.merge(
+        [a, b],
+        [code("\n".join(pdf), [100, 100, 900, 135])],
+        set(),
+        lines_at=layer(pdf, top=108, step=18),
+    )
+    assert st["code_hybrid_vouched"] == 0
+    assert [x["code_body"].count("Pypy") for x in final] == [0, 1]
+
+
+@pytest.mark.parametrize("lines", [None, []])  # no text layer given, or none in the box
+def test_with_no_text_layer_nothing_changes(lines):
+    b, st = run(PIPELINE, HYBRID, lines)
+    assert b.code_path == "flagged" and st["code_hybrid_vouched"] == 0
+
+
+LOST = ("x = 1 / 2", "x = 1 2")  # a line of the PDF, and the same line from the pipeline pass
+
+
+def test_a_pipeline_line_outside_its_box_is_not_deleted():
+    """A listing that runs over a page break: the box holds only the part on the first page."""
+    b, st = run(LOST[1] + "\nb = 2\nc = 3", LOST[0] + "\nb = 2", [LOST[0], "b = 2"])
+    assert "c = 3" in b.code_body and b.code_path == "flagged"
+    assert st["code_hybrid_vouched"] == 0
+
+
+@pytest.mark.parametrize(
+    ("pdf", "vlm"),
+    [
+        (r"re.compile(r'\[a\]\|\-')", "re.compile(r'[a]|-')"),  # real backslashes are code
+        (r"echo \$HOME", "echo $HOME"),
+        ("return x", "returnx"),
+        ("s = 'a b  c'", "s = 'ab c'"),
+    ],
+)
+def test_a_lost_backslash_or_word_space_is_an_error_of_the_vlm(pdf, vlm):
+    b, st = run(f"{pdf}\n{LOST[1]}", f"{vlm}\n{LOST[0]}", [pdf, LOST[0]])
+    assert st["code_hybrid_vouched"] == 0 and "code-verify" in m.render(b)
+
+
+@pytest.mark.parametrize(
+    ("pdf", "vlm"),
+    [
+        ("rm -rf /tmp/x", "rm -rf / tmp/x"),
+        ("key: value", "key:value"),
+        ("s = 'a b  c'", "s = 'a b c'"),
+        (r's = "a\"b,c"', r's = "a\"b, c"'),
+        ("a_b = 1", r"a\_b = 1"),  # a markdown escape
+        ("a = 1", "a\u00a0=\u200b 1"),
+        (r"re.compile(r'\[a\]')", r"re.compile(r'\[a\]')"),
+    ],
+)
+def test_the_code_has_the_characters_of_the_pdf_not_of_the_vlm(pdf, vlm):
+    b, st = run(f"{pdf}\n{LOST[1]}", f"```sh\n{vlm}\n\n  {LOST[0]}\n```", [pdf, LOST[0]])
+    assert st["code_hybrid_vouched"] == 1
+    assert b.code_body == f"```sh\n{pdf}\n\n  {LOST[0]}\n```"  # fence, blank line, indentation
+
+
+def test_an_indentation_that_only_the_vlm_gives_has_a_comment():
+    pdf = ["a:", "b: 1 / 2"]
+    b, _ = run("a:\nb: 1 2", "a:\n  b: 1 / 2", pdf)
+    assert "indentation from the hybrid VLM only" in m.render(b)
+    b.text_layer_indent = True  # textlayer_indent confirmed it
+    assert "code-verify" not in m.render(b)
+
+
+def test_a_fence_that_the_book_prints_is_a_code_line():
+    pdf = ["Text", "```python", LOST[0], "```"]
+    pipe = "\n".join(pdf).replace(*LOST)
+    _, st = run(pipe, f"```md\nText\n{LOST[0]}\n```", pdf)
+    assert st["code_hybrid_vouched"] == 0
+    _, st = run(pipe, "````md\n" + "\n".join(pdf) + "\n````", pdf)
+    assert st["code_hybrid_vouched"] == 1
+
+
+def test_callout_markers_go_and_a_real_last_letter_stays():
+    pdf = [LOST[0] + " ①", "return b"]
+    b, st = run(f"{LOST[1]} ①\nreturn b", "\n".join(pdf), pdf)
+    assert st["code_hybrid_vouched"] == 1 and b.code_body == f"{LOST[0]}\nreturn b"
+
+
+def test_sup_tags_of_the_pipeline_are_not_text():
+    b, st = run("case BNODE<sup>_</sup>NODE:", "case BNODE_NODE:", ["case BNODE_NODE:"])
+    assert st["code_hybrid_vouched"] == 1 and b.code_body == "case BNODE_NODE:"
+
+
+def test_a_block_with_no_box_does_not_stop_the_merge():
+    pipe, hybrid = code(PIPELINE), code(HYBRID)
+    del pipe["bbox"]
+    final, _ = m.merge([pipe], [hybrid], set(), lines_at=layer(PDF))
+    assert len(final) == 1
+
+
+def test_cloud_mode_asks_the_text_layer_too(tmp_path, monkeypatch):
+    import pymupdf
+
+    pdf = tmp_path / "book.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=600, height=800)
+        for i, line in enumerate(PDF):
+            page.insert_text((72, 100 + 14 * i), line, fontname="cour", fontsize=10)
+        doc.save(pdf)
+    box = [100, 105, 900, 205]  # 0-1000 frame: the five lines are at y 88 to 156 of 800 pt
+
+    def fake_pass(pdf_path, model, token, cfg, dest, say, timeout=None):
+        body = PIPELINE if model == "pipeline" else HYBRID
+        os.makedirs(os.path.join(dest, "x"), exist_ok=True)
+        block = {"type": "code", "sub_type": "code", "bbox": box, "page_idx": 0, "code_body": body}
+        with open(os.path.join(dest, "x_content_list.json"), "w") as f:
+            json.dump([block], f)
+        return dest
+
+    monkeypatch.setattr(cloud, "_run_cloud_pass", fake_pass)
+    cfg = load_config()
+    cfg.mineru_cloud.token = "t"
+    ok, log = cloud.convert_book_cloud_merge(str(pdf), "book", str(tmp_path / "out"), cfg=cfg)
+    assert ok, log
+    assert "'code_hybrid_vouched': 1" in log
+    assert '...     print("Be careful' in (tmp_path / "out" / "book" / "book.md").read_text()

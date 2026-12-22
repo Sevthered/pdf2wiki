@@ -51,14 +51,14 @@ page. The table has the 376 blocks that all three outputs have:
 | MinerU 3.4.2, hybrid pass | 306 (81%) |
 | pdf2wiki | 330 (88%) |
 
-**MinerU 4 is better than 3.4 on code.** On 60 pages with much code from three free books, pdf2wiki is about
-level with its `standard` tier. The test counts the exact code blocks, of 196:
+**MinerU 4 is better than 3.4 on code,** and pdf2wiki with MinerU 3.4 is still ahead of it. The test uses 60 pages
+with much code from three free books. It counts the exact code blocks, of 196:
 
 | Output | Exact blocks |
 |---|---|
 | MinerU 4.4.6, `basic` | 117 (60%) |
 | MinerU 4.4.6, `standard` | 136 (69%) |
-| pdf2wiki 0.5.2, with MinerU 3.4.5 | 139 (71%) |
+| pdf2wiki 0.5.3, with MinerU 3.4.5 | 157 (80%) |
 
 The pages are 12-31 of the Python tutorial, 301-320 of *Pro Git* and 178-197 of *Think Python*, second edition.
 

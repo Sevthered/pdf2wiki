@@ -32,7 +32,8 @@ Code is the one place a wrong graft would be silently damaging, so it gets speci
 code block the merge computes a whitespace-insensitive **normal form** of both versions (fences,
 listing numbers, captions, and markdown escapes stripped; long base64/key blobs collapsed) and compares:
 
-- **tokens match** → use the hybrid body, because it carries better indentation. Counted `code_verified`.
+- **tokens match** → use the hybrid body, with the layout of the page from the
+  [code reader](#the-code-reader). Counted `code_verified`.
   If the hybrid indentation still fails a Python `ast.parse` sanity check, the block is marked
   `code_indent_flagged`.
 - **tokens diverge** → one of the passes is wrong, and the **PDF text layer** decides. The VLM can invent
@@ -76,8 +77,19 @@ block of the page, or when two rows print over each other, such as an exponent. 
 the code of the passes, because spaces would break a Makefile. Code from the layout relabel does not use
 the code reader.
 
-The code reader works on blocks where the passes diverge, in local and remote mode. Cloud mode does not
-have it yet.
+When the passes agree, the reading gives the **layout** only: the spaces, the blank lines and the
+indentation. It is used when one pass has exactly the characters of the page. Counted `code_laid_out`. The
+block stays as it was in these cases:
+
+- Both passes agree and the reading has other characters. Then the reading has a caption or a callout
+  letter in it, and the passes are right.
+- The number of lines differs. The hybrid pass joins a line that the page wraps. The two lines of the page
+  are often not valid code, because the wrap can cut a name or a string.
+- The reading has fewer characters, such as a table index that looks like line numbers.
+
+In a block with tabs, the tabs stay and only the characters change.
+
+The code reader works in local and remote mode. Cloud mode does not have it yet.
 
 ### Indentation from the text layer
 

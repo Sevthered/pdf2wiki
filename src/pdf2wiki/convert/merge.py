@@ -43,7 +43,7 @@ from ..config import USER_CONFIG
 from ..slug import check_slug
 from ..stop import Stopped
 from . import mineru_cli
-from .block import Block
+from .block import NUMBERED_CAPTION, Block
 
 # ---------- environment ----------
 
@@ -1493,7 +1493,10 @@ def relabel_from_hybrid(
             st["eq_to_code" if "code" in kinds else "eq_to_figure"] += 1
         else:
             st["box_to_text" if box else "code_split"] += 1
+        attached = Block.from_dict(b).attached  # the new blocks do not have the texts of `b`
+        out.extend(_text_of(b, x) for x in attached.pop("code_caption", []))
         out.extend(new)
+        out.extend(_text_of(b, x) for texts in attached.values() for x in texts)
     return out, st
 
 
@@ -2196,6 +2199,38 @@ def settle_by_text_layer(pipe_body: str, hybrid_body: str, rows: list[Row]) -> s
     return "\n".join(out) if lost_only else None
 
 
+def _text_of(b: dict[str, Any], text: str) -> dict[str, Any]:
+    """A text block for a text that was attached to `b`, when `b` itself goes."""
+    keep: dict[str, Any] = {k: b[k] for k in ("bbox", "abs_page", "page_idx", "_imgdir") if k in b}
+    return {"type": "text", "text": text, **keep}
+
+
+def _drop_repeated_text(final: list[dict[str, Any]]) -> None:
+    """Remove each attached caption or sentence that the Markdown shows in another place of the page. The
+    two passes do not attach the same texts, so one can have as a paragraph what the other attaches."""
+
+    def key(text: Any) -> str:
+        return re.sub(r"\W+", "", str(text or ""))
+
+    shown: dict[Any, set[str]] = defaultdict(set)
+    for d in final:
+        for text in (d.get("text"), *Block.from_dict(d).list_items):
+            shown[d.get("abs_page")].add(key(text))
+    for d in final:
+        here = shown[d.get("abs_page")]
+        for field_, texts in Block.from_dict(d).attached.items():
+            kept = []
+            for x in texts:
+                k = key(x)
+                # a caption can be a part of a longer text; any other text must be the same
+                part = NUMBERED_CAPTION.match(x) and any(k in s for s in here)
+                if k and k not in here and not part:
+                    kept.append(x)
+                    here.add(k)
+            if len(kept) < len(texts):
+                d[field_] = kept
+
+
 def merge(
     base: list[dict[str, Any]],
     hybrid: list[dict[str, Any]],
@@ -2354,6 +2389,7 @@ def merge(
             cap = b.image_caption
             if not any(cap) and area < tiny_px2:  # caption-less tiny image = decorative noise
                 st["noise_dropped"] += 1
+                final += [_text_of(b.raw, x) for v in b.attached.values() for x in v]
                 continue
             m = best(hy["image"].get(b.abs_page, []), b)
             if m:
@@ -2361,6 +2397,7 @@ def merge(
                 st["mermaid_attached"] += 1
             st["images"] += 1
         final.append(b.to_dict())
+    _drop_repeated_text(final)
     return final, st
 
 

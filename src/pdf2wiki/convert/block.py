@@ -22,8 +22,12 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-_LISTING = re.compile(r"\s*(Listing|Example|Program|Snippet)\s+[A-Z]?\d", re.I)
-_NUMBERED = re.compile(r"\s*(Listing|Example|Program|Snippet|Figure|Fig\.|Table)\s+[A-Z]?\d", re.I)
+_LISTING = re.compile(r"\s*(Listing|Example|Program|Snippet)\s+[A-Z]?\.?\d", re.I)
+NUMBERED_CAPTION = re.compile(
+    r"\s*(Listing|Example|Program|Snippet|Figure|Fig\.|Table)\s+[A-Z]?\.?\d", re.I
+)
+# at the start of a paragraph, these begin a heading, a quote, a fence, HTML, a list or a table
+_BLOCK_MARK = re.compile(r"#{1,6}(\s|$)|>|`{3}|~{3}|<[A-Za-z/!?]|[-+*](\s|$)|\|")
 
 
 @dataclass
@@ -127,11 +131,22 @@ class Block:
         for each. It is a figure caption, or often a plain sentence of the book beside the block."""
         rest = [c for c in self._strings("code_caption") if not _LISTING.match(c)]
         rest += self._strings(f"{self.type}_footnote")
-        return [f"*{c}*" if _NUMBERED.match(c) else c for c in rest]
+        return [
+            f"*{c}*" if NUMBERED_CAPTION.match(c) else "\\" + c if _BLOCK_MARK.match(c) else c
+            for c in rest
+        ]
+
+    @property
+    def attached(self) -> dict[str, list[str]]:
+        """The fields that `text_above` and `text_below` show, with their texts."""
+        keys = ("code_caption", f"{self.type}_footnote")
+        return {k: v for k in keys if (v := self._strings(k))}
 
     def _strings(self, key: str) -> list[str]:
         v = self.raw.get(key) or []
-        return [t for c in (v if isinstance(v, list) else [v]) if (t := str(c or "").strip())]
+        return [
+            t for c in (v if isinstance(v, list) else [v]) if (t := " ".join(str(c or "").split()))
+        ]
 
     @property
     def list_items(self) -> list[Any]:

@@ -2207,11 +2207,13 @@ COMMON_LINE = re.compile(r"\W*(begin|else|end|pass|return)?\W*")  # in most bloc
 MAX_ALIGN = 100_000_000  # characters of a body x characters of its reading
 
 
-def _plain_lines(body: str) -> list[str]:
-    """The code lines of a MinerU body as match keys: no spaces, escapes, callouts or numbers."""
+def _plain_lines(body: str, numbers: bool = False) -> list[str]:
+    """The code lines of a MinerU body as match keys: no spaces, escapes, callouts or line numbers.
+    `numbers=True` keeps the numbers: they can be data, such as the index of a printed table."""
     lines = body.split("\n")
     text = "\n".join(SUB_SUP.sub("", lines[i]) for i in _code_line_numbers(lines))
-    return [k for ln in strip_listing_numbers(text).split("\n") if (k := _norm_line(ln))]
+    text = text if numbers else strip_listing_numbers(text)
+    return [k for ln in text.split("\n") if (k := _norm_line(ln))]
 
 
 def _coverage(lines: list[str], shown: str) -> list[float]:
@@ -2295,6 +2297,61 @@ def compare_reading(
     return "agrees" if want == "".join(vlm) else "alone"
 
 
+def _fenced_as(lines: list[str], body: str, tag: str = "") -> str:
+    """The lines of a reading with the fence and the language of a MinerU body, else with `tag`. A
+    reading that shows a fence of its own gets one too, or that fence looks like the one of MinerU."""
+    from ..phase5.fences import fence_for  # lazy: keep phase 5 off this path
+
+    text = "\n".join(lines)
+    old = body.strip().split("\n")
+    fenced = len(old) > 1 and all(FENCE_LINE.fullmatch(ln) for ln in (old[0], old[-1]))
+    info = old[0].strip().lstrip("`") if fenced else ""
+    if not info and (tag or not fenced) and not text.lstrip().startswith("```"):
+        return text  # render() adds the fence with the tag
+    fence = fence_for(text)
+    return f"{fence}{info or tag}\n{text}\n{fence}"
+
+
+CIRCLED_DATA = re.compile(
+    CALLOUT.pattern + r"[^\s" + CALLOUT.pattern[1:]
+)  # in a string: not a marker
+
+
+def lay_out(today: str, passes: Sequence[str], reading: "Reading", tag: str = "") -> str | None:
+    """The body `today` as the page shows it: the spaces, the blank lines and the indentation of the
+    reading. None when the reading is not the same code, so that `today` stays:
+
+    - A pass must have exactly the characters of the reading. When both passes agree and the reading
+      differs, the reading has a caption or a callout letter in it, and the passes are right.
+    - Each line must be the same line of `today`. Only a backslash can differ, because MinerU adds some
+      and the VLM loses some. The VLM also joins a line that the page wraps, and the line that the page
+      shows is not valid code when the wrap cuts a name or a string.
+    - Python that parses must parse after."""
+    want = "".join(_norm_line(ln) for ln in reading.lines)
+    if all(want != "".join(_plain_lines(p, numbers=n)) for p in passes for n in (False, True)):
+        return None
+    out = today.split("\n")
+    idx = _code_line_numbers(out)
+    code = reading.lines_of_code
+
+    def bare(line: str) -> str:
+        return _norm_line(SUB_SUP.sub("", line)).replace("\\", "")
+
+    if [bare(out[i]) for i in idx] != [bare(ln) for ln in code] or CIRCLED_DATA.search(today):
+        return None
+    if "\t" not in today:
+        fenced = len(idx) < sum(1 for ln in out if ln.strip())
+        page = _fenced_as(reading.lines, today, "" if fenced else tag)
+        broken = indent_suspect(_parse_part("\n".join(reading.lines)))
+        return None if broken and not indent_suspect(_parse_part(today)) else page
+    # a tab can be the code (a Makefile), and the text layer does not have it: only characters change
+    for i, ln in zip(idx, code, strict=True):
+        indent = out[i][: len(out[i]) - len(out[i].lstrip())]
+        if "\t" not in out[i].strip():
+            out[i] = indent + ln.strip()
+    return "\n".join(out)
+
+
 def _note_blocks(code: Block, notes: list[str], blocks: list[Block]) -> list[dict[str, Any]]:
     """A text block for each caption or margin note that was inside a code box, unless the Markdown has
     it already in another block of the page."""
@@ -2309,7 +2366,8 @@ def _note_blocks(code: Block, notes: list[str], blocks: list[Block]) -> list[dic
             "_src": "base",
         }
         for note in notes
-        if not any(_words(note) in words for words in shown)
+        if not re.fullmatch(r"[A-Za-z]", note)  # the letter of a callout
+        and not any(_words(note) in words for words in shown)
     ]
 
 
@@ -2405,6 +2463,7 @@ def merge(
         code_hybrid_only=0,
         code_read=0,
         code_read_alone=0,
+        code_laid_out=0,
     )
     for b in base_blocks:
         t = b.type
@@ -2447,6 +2506,8 @@ def merge(
                 final.append(b.to_dict())
                 continue
             m = best(hy["code"].get(b.abs_page, []), b, contain_ok=True)
+            reading = read_code(b.abs_page, b.bbox) if read_code and b.bbox else None
+            passes = [b.code_body]
             if m:
                 hy_body = m.code_body
                 pi_body = b.code_body
@@ -2454,12 +2515,10 @@ def merge(
                     hy_body = strip_algorithm_html(hy_body)
                 else:
                     b.sub_type = m.raw.get("sub_type", b.raw.get("sub_type"))
+                passes.append(hy_body)
                 if norm_code(pi_body) == norm_code(hy_body):
                     b.code_body = hy_body
                     b.code_path = "verified"
-                    if indent_suspect(hy_body):  # tokens agree but hybrid indent may be wrong
-                        b.indent_flag = True  # no reliable auto-repair -> flag only
-                        st["code_indent_flagged"] += 1
                     st["code_verified"] += 1  # agree -> hybrid (keeps indentation)
                 elif (
                     lines_at
@@ -2474,15 +2533,11 @@ def merge(
                     b.code_body = settled  # the PDF says that the pipeline pass is the wrong one
                     b.code_path = "hybrid_vouched"
                     b.tokens_vouched = True
-                    if indent_suspect(settled):
-                        b.indent_flag = True
-                        st["code_indent_flagged"] += 1
                     st["code_hybrid_vouched"] += 1
                 else:
                     # the text layer does not settle it -> pipeline tokens win: the VLM invents
                     # characters (_->.), the pipeline pass only drops them
                     disp, reindented = transplant_indent(hy_body, pi_body)
-                    reading = read_code(b.abs_page, b.bbox) if read_code and b.bbox else None
                     says = None
                     if reading and not tl_code and "\t" not in disp:
                         others = [
@@ -2490,7 +2545,7 @@ def merge(
                         ]
                         says = compare_reading(pi_body, hy_body, reading, others)
                     if reading and says:
-                        b.code_body = "\n".join(reading.lines)
+                        b.code_body = _fenced_as(reading.lines, hy_body, b.sub_type)
                         b.code_path = "textlayer"
                         b.code_flag = says == "alone"  # render() warns: no pass confirms the code
                         b.tokens_vouched = True
@@ -2512,6 +2567,25 @@ def merge(
                 b.code_body = strip_callouts(strip_listing_numbers(b.code_body))
                 b.code_path = "pipeline_only"
                 st["code_pipeline_only"] += 1
+            page = None
+            if reading and not b.code_flag:
+                page = lay_out(b.code_body, passes, reading, b.sub_type)
+            if reading and page:
+                b.code_body = page
+                b.tokens_vouched = True
+                if "\t" not in page:  # else the indentation is still that of the pass
+                    b.text_layer_indent = True
+                    st["code_laid_out"] += 1
+            by_vlm = b.code_path in ("verified", "hybrid_vouched") and not b.text_layer_indent
+            if by_vlm and indent_suspect(b.code_body):
+                b.indent_flag = True  # no reliable auto-repair -> flag only
+                st["code_indent_flagged"] += 1
+            if reading and page:  # a caption that the pipeline pass had in the code
+                had = "".join(_plain_lines(passes[0]))
+                notes = [n for n in reading.notes if _norm_line(n) in had]
+                final.append(b.to_dict())
+                final += _note_blocks(b, notes, base_blocks)
+                continue
         elif t == "chart":
             m = best(hy["chart"].get(b.abs_page, []), b)  # hybrid transcribes chart data
             if m:
@@ -2789,9 +2863,7 @@ def _render_body(b: Block) -> str:
 
         # MinerU already fenced it (with a language): keep it only if the body is exactly one
         # closed block. A body that only STARTS with a fence (Markdown about Markdown) is wrapped.
-        # A body from the code reader has no fence of MinerU: a fence there is printed on the page.
-        read = b.code_path == "textlayer" and ti and not b.raw.get("_tl_code")
-        if body.lstrip().startswith("```") and not read:
+        if body.lstrip().startswith("```"):
             found = list(fence_blocks(body.strip()))
             if len(found) == 1 and found[0].raw == body.strip():
                 return flag + body

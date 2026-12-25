@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from pdf2wiki.convert import merge as m
 from pdf2wiki.convert.block import Block
-from pdf2wiki.convert.code_reader import code_reader
+from pdf2wiki.convert.code_reader import Reading, code_reader
 
 SIZE = 10
 WIDTH = 6  # of one Courier character at 10 pt
@@ -143,6 +143,7 @@ def test_a_page_that_cannot_be_read_is_said_once_and_does_not_stop_the_book(monk
 
 CODE = ["def f(x):", "    return x / 2", "", "y = f(1)"]
 GOOD = "\n".join(CODE)
+FENCED = f"```python\n{GOOD}\n```"  # the reading, with the fence of the hybrid
 LOST = "def f(x):\nreturn x 2\ny = f(1)"  # the pipeline pass loses characters and indentation
 WRONG = GOOD.replace("f(x)", "f(X)")  # the VLM changes one
 
@@ -160,7 +161,7 @@ def merged(doc, pipe, hybrid, bb, more=()):
 def test_the_reading_replaces_two_wrong_passes_with_a_comment():
     doc = page_with(*((0, i, ln) for i, ln in enumerate(CODE) if ln))
     (b,), st = merged(doc, LOST, WRONG, box(4))
-    assert b.code_body == GOOD and b.code_path == "textlayer"
+    assert b.code_body == FENCED and b.code_path == "textlayer"
     assert (st["code_read"], st["code_read_alone"], st["code_flagged"]) == (0, 1, 0)
     assert "neither MinerU pass agrees" in m.render(b)
 
@@ -169,7 +170,7 @@ def test_no_comment_when_a_pass_has_the_same_characters():
     doc = page_with(*((0, i, ln) for i, ln in enumerate(CODE) if ln))
     flat = "\n".join(ln.strip() for ln in CODE if ln)
     (b,), st = merged(doc, flat, WRONG, box(4))
-    assert b.code_body == GOOD and st["code_read"] == 1
+    assert b.code_body == FENCED and st["code_read"] == 1
     assert "code-verify" not in m.render(b)
 
 
@@ -195,7 +196,7 @@ def test_a_note_from_the_box_becomes_text_one_time():
     blocks, _ = merged(doc, LOST, WRONG, box(4), more=[other])
     assert [b.type for b in blocks] == ["code", "text", "text"]
     assert [b.text for b in blocks[1:]] == ["Half of x", "Calls f"]
-    assert blocks[0].code_body == GOOD
+    assert blocks[0].code_body == FENCED
 
 
 def test_without_a_reader_nothing_changes():
@@ -274,7 +275,7 @@ def test_a_caption_that_the_pipeline_put_in_the_code_becomes_text(title):
     code = [(0, 2 + i, ln) for i, ln in enumerate(CODE) if ln]
     doc = page_with((0, 0, title, "helv"), (0, 1, "in the list", "helv"), *code)
     blocks, _ = merged(doc, f"{title}\nin the list\n{LOST}", WRONG, box(6))
-    assert blocks[0].code_body == GOOD
+    assert blocks[0].code_body == FENCED
     assert [b.text for b in blocks[1:]] == [title, "in the list"]
 
 
@@ -344,9 +345,7 @@ def test_a_fence_that_the_page_prints_stays_visible():
     doc = page_with(*((0, i, ln) for i, ln in enumerate(lines)))
     (b,), _ = merged(doc, "```python\nx = 1 2\n```", "x = 1 / 3", box(3))
     assert b.code_path == "textlayer"
-    assert m.render(b).endswith(
-        "````python\n```python\nx = 1 / 2\n```\n````"
-    ) or "````\n```python" in m.render(b)
+    assert m.render(b).endswith("````python\n```python\nx = 1 / 2\n```\n````")
 
 
 def test_the_comment_tells_when_the_code_does_not_parse():
@@ -360,7 +359,164 @@ def test_a_brace_that_the_pipeline_lost_is_back_also_when_another_block_has_one(
     doc = page_with(*((0, i, ln) for i, ln in enumerate(lines)))
     more = {"type": "code", "code_body": "{\nh();\n}", "bbox": box(2, line=9), "abs_page": 0}
     blocks, _ = merged(doc, "void f()\ng();", "void F()\n{\n    g();\n}", box(4), [more])
-    assert blocks[0].code_body == "\n".join(lines)
+    assert blocks[0].code_body.split("\n")[1:-1] == lines
+
+
+# ---------- blocks where the passes agree ----------
+
+
+def drawn(*lines):
+    return page_with(*((0, i, ln) for i, ln in enumerate(lines) if ln))
+
+
+def test_the_page_gives_the_layout_when_the_passes_agree():
+    flat = "def f(x):\nreturn x / 2\ny = f(1)"
+    (b,), st = merged(drawn(*CODE), flat, "def f(x):\n  return x/2\ny = f(1)", box(4))
+    assert b.code_body == FENCED and b.code_path == "verified"
+    assert (st["code_verified"], st["code_laid_out"], st["code_read"]) == (1, 1, 0)
+    assert "code-verify" not in m.render(b)
+
+
+def test_a_backslash_that_a_pass_added_goes_and_a_real_one_stays():
+    lines = ['echo "${HOME}"', r"grep '\d'"]
+    vlm = "echo \"\\${HOME}\"\ngrep 'd'"
+    (b,), _ = merged(drawn(*lines), vlm.replace("'d'", r"'\d'"), vlm, box(2))
+    assert b.code_body.split("\n")[1:-1] == lines
+
+
+def test_a_caption_in_the_box_does_not_get_into_code_that_both_passes_have():
+    doc = page_with((0, 0, "Output of the loop", "helv"), (0, 1, "x = 1"), (0, 2, "y = 2"))
+    (b,), st = merged(doc, "x = 1\ny = 2", "x = 1\ny = 2", box(3))
+    assert b.code_body == "```python\nx = 1\ny = 2\n```" and st["code_laid_out"] == 0
+
+
+def test_a_line_that_the_vlm_joined_stays_joined():
+    """The page wraps `num_words` at the margin. The two lines of the page are not valid code."""
+    joined = "load_data(num_words=vocab_size)"
+    (b,), st = merged(drawn("load_data(num_", "words=vocab_size)"), joined, joined, box(2))
+    assert joined in b.code_body and st["code_laid_out"] == 0
+
+
+def test_an_index_that_both_passes_show_stays():
+    lines = ["1  1  bat", "2  2  pad", "3  3  hat"]
+    text = "\n".join(lines)
+    (b,), _ = merged(drawn(*lines), text, text, box(3))
+    assert b.code_body == f"```python\n{text}\n```"
+
+
+# what the reviews of this part found
+
+
+@pytest.mark.parametrize("numbers", [["0", "1", "2"], ["3", "7", "12"]])
+def test_line_numbers_that_the_vlm_left_out_do_not_come_back(numbers):
+    code = ["x = 1", "if x:", "    y = 2"]
+    pipe = "\n".join(f"{n} {ln.strip()}" for n, ln in zip(numbers, code, strict=True))
+    lines = [f"{n:4}{ln}" for n, ln in zip(numbers, code, strict=True)]
+    (b,), _ = merged(drawn(*lines), pipe, "\n".join(code), box(3))
+    assert b.code_body.split("\n")[1:-1] == code
+
+
+def test_a_joined_line_is_not_split_when_another_one_makes_up_for_it():
+    body = "load_data(num_words=vocab_size)\na = 1;\nb = 2"
+    page = drawn("load_data(num_", "words=vocab_size)", "a = 1; b = 2")
+    (b,), _ = merged(page, body, body, box(3))
+    assert body in b.code_body
+
+
+def narrow(*lines):
+    """A page where the line that starts with `!` is drawn at 0.85 of its width."""
+    doc = page_with()
+    for i, ln in enumerate(lines):
+        at = pymupdf.Point(LEFT, TOP + i * PITCH)
+        morph = (at, pymupdf.Matrix(0.85, 1)) if ln[0] == "!" else None
+        doc[0].insert_text(at, ln.lstrip("!"), fontname="cour", fontsize=SIZE, morph=morph)
+    return doc
+
+
+def test_the_drawn_indentation_of_a_narrow_line_is_counted_in_its_own_width():
+    code = ["def f(a):", "    if a:", "        return call(a, 1, 2, 3)", "    return 0"]
+    assert read(narrow(code[0], code[1], "!" + code[2], code[3]), box(4)).lines == code
+
+
+def test_python_that_parses_stays_when_the_lines_of_the_page_do_not():
+    good = "import a\nx = 1\ny = 2"
+    (b,), _ = merged(drawn("import a", "  x = 1", "y = 2"), good, good, box(3))
+    assert good in b.code_body
+
+
+@pytest.mark.parametrize("line", ['import "fmt"', "class A {}", "from users;"])
+def test_code_that_the_page_confirms_has_no_comment(line):
+    lines = [line, "x"]
+    base = [{"type": "code", "code_body": "\n".join(lines), "bbox": box(2), "abs_page": 0}]
+    doc = drawn(*lines)
+    final, _ = m.merge(base, [], set(), read_code=code_reader(doc, lambda s: None))
+    m.textlayer_indent(final, doc, lambda s: None)
+    assert "code-verify" not in m.render(Block.from_dict(final[0]))
+
+
+def test_the_small_spaces_of_a_comment_in_a_body_font_stay():
+    doc = page_with((0, 0, "x = 1"))
+    doc[0].insert_text((LEFT + 48, TOP), "# the first one", fontname="tiro", fontsize=6)
+    (b,), _ = merged(doc, "x = 1 # the first one", "x = 1 # the first one", box(1))
+    assert "# the first one" in b.code_body
+
+
+def test_a_listing_that_prints_a_fence_keeps_its_language():
+    lines = ["```python", "x = 1", "```", "Then run it."]
+    base = [{"type": "code", "code_body": "\n".join(lines), "bbox": box(4), "abs_page": 0}]
+    base[0]["sub_type"] = "markdown"
+    final, _ = m.merge(base, [], set(), read_code=code_reader(drawn(*lines), lambda s: None))
+    out = m.render(Block.from_dict(final[0])).split("\n")
+    assert out == ["````markdown", *lines, "````"]
+
+
+@pytest.mark.parametrize("info", ["vb.net", "java {hl}", "c++", ""])
+def test_the_fence_of_the_hybrid_stays_as_it_is(info):
+    assert m._fenced_as(["x"], f"```{info}\ny\n```") == f"```{info}\nx\n```"
+
+
+def test_a_circled_digit_in_a_string_is_not_a_marker():
+    assert m.CIRCLED_DATA.search('print("\u2460".isdigit())')
+    assert not m.CIRCLED_DATA.search("foo(a) \u2460\nfoo(b) \u2461 B")
+    reading = Reading(['print("".isdigit())'], [])
+    body = 'print("\u2460".isdigit())'
+    assert m.lay_out(body, [body], reading) is None
+
+
+def test_one_tight_pair_of_lines_adds_no_blank_lines():
+    doc = pymupdf.open()
+    page = doc.new_page(width=500, height=500)
+    for y, text in ((100, "a = 1"), (108.5, "b = 2"), (122, "c = 3"), (135.5, "d = 4"), (149, "e")):
+        page.insert_text((LEFT, y), text, fontname="cour", fontsize=SIZE)
+    assert read(doc, box(5)).lines == ["a = 1", "b = 2", "c = 3", "d = 4", "e"]
+
+
+def test_a_caption_that_only_the_pipeline_had_becomes_text_when_the_passes_agree():
+    doc = page_with((0, 0, "Listing 2.1 A loop", "helv"), (0, 1, "x = 1"), (0, 2, "y = 2"))
+    blocks, st = merged(doc, "Listing 2.1 A loop\nx = 1\ny = 2", "x = 1\ny = 2", box(3))
+    assert st["code_verified"] == 1
+    assert [b.text for b in blocks[1:]] == ["Listing 2.1 A loop"]
+
+
+def test_with_tabs_only_the_characters_change():
+    body = "all: x\n\tcc \\$(FLAGS) a\n\tb\tc"
+    doc = page_with((0, 0, "all: x"), (8, 1, "cc $(FLAGS) a"), (8, 2, "b       c"))
+    (b,), _ = merged(doc, body, body, box(3))
+    assert b.code_body == "```python\nall: x\n\tcc $(FLAGS) a\n\tb\tc\n```"
+    assert not b.text_layer_indent  # the tabs are from the pass, the page does not have them
+
+
+def test_the_layout_of_relabelled_code_comes_from_the_page_too():
+    base = {"type": "code", "code_body": "def f(x):\nreturn x / 2\ny = f(1)", "bbox": box(4)}
+    base |= {"abs_page": 0, "_tl_code": True, "sub_type": "python"}
+    final, _ = m.merge([base], [], set(), read_code=code_reader(drawn(*CODE), lambda s: None))
+    assert final[0]["code_body"] == GOOD and final[0]["_code_path"] == "textlayer"
+
+
+def test_the_letter_of_a_callout_does_not_become_text():
+    doc = page_with((0, 0, "foo(a)"), (14, 0, "B", "helv"), (0, 1, "bar(b)"))
+    blocks, _ = merged(doc, "foo(a) B\nbar(b)", "foo(a)\nbar(c)", box(2))
+    assert len(blocks) == 1 and blocks[0].code_body.split("\n")[1:-1] == ["foo(a)", "bar(b)"]
 
 
 def test_a_caption_that_mineru_attached_is_not_written_again_as_a_note():

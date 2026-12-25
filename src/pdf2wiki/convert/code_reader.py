@@ -55,6 +55,7 @@ class Piece:
     y: float  # baseline
     size: float
     glyphs: list[Glyph]  # without spaces at the two ends
+    start: float  # pen position of the first character, also when it is a space
     mono: float = field(init=False)  # monospace share, 0..1
 
     def __post_init__(self) -> None:
@@ -100,12 +101,14 @@ def page_pieces(doc: Any, page: Any, say: Callable[[str], None]) -> list[Piece]:
         if abs(ln.get("dir", (1, 0))[0] - 1) > 0.01:
             continue
         parts: list[tuple[float, float, list[Glyph]]] = []  # (baseline, size, glyphs)
+        start: float | None = None
         callout_at = None  # (part, number of its glyphs) where the last callout marker was
         for s in ln["spans"]:
             mono = bool(s["flags"] & 8 or MONO_FONT.search(s["font"]) or s["font"] in equal)
             for c in s["chars"]:
                 char = c["c"].translate(INVISIBLE).translate(SPACES)
                 y = c["origin"][1]
+                start = c["origin"][0] if start is None else start
                 if CALLOUT.match(char):
                     callout_at = (len(parts), len(parts[-1][2]) if parts else 0)
                 elif (
@@ -120,24 +123,30 @@ def page_pieces(doc: Any, page: Any, say: Callable[[str], None]) -> list[Piece]:
             tail = parts[-1][2][callout_at[1] :] if parts else []
             if len(t := "".join(g.char for g in tail).strip()) == 1 and t.isalpha():
                 del parts[-1][2][callout_at[1] :]  # the letter beside the circle: `(1) B`
-        for y, size, glyphs in parts:
+        for i, (y, size, glyphs) in enumerate(parts):
             while glyphs and glyphs[-1].char in " \t":
                 glyphs.pop()
             if glyphs:
-                out.append(Piece(y, size, glyphs))
+                first = start if i == 0 and start is not None else glyphs[0].x
+                out.append(Piece(y, size, glyphs, first))
     return out
 
 
 def _column_width(pieces: list[Piece], at_least: int = 1) -> float:
-    """The width of one character of the code, or 0 when too few glyphs show it. It is the distance from one glyph to the next,
-    because the box of a glyph does not have the character spacing."""
+    """The width of one character of the code, or 0 when too few glyphs show it. It is the distance
+    from one glyph to the next, because the box of a glyph does not have the character spacing."""
     steps = [
-        b.x - a.x
+        [
+            b.x - a.x
+            for a, b in itertools.pairwise(p.glyphs)
+            if a.mono and b.mono and a.char.isascii() and b.x > a.x
+        ]
         for p in pieces
-        for a, b in itertools.pairwise(p.glyphs)
-        if a.mono and b.mono and a.char.isascii() and b.x > a.x
     ]
-    return median(steps) if len(steps) >= at_least else 0
+    if sum(map(len, steps)) < at_least:
+        return 0
+    # by line, because one long line that is drawn narrower can have most of the glyphs
+    return median(median(line) for line in steps if line)
 
 
 def _rows(pieces: list[Piece]) -> list[list[Piece]]:
@@ -193,16 +202,33 @@ def _text(row: list[Piece], left: float, width: float) -> str:
     """One line of code, with as many spaces in each gap as the page shows. A line can be drawn
     narrower than the others to make it fit, so a gap is counted in the width of its own line."""
     own = _column_width(row, at_least=MIN_STEPS) or width
-    glyphs: list[Glyph] = []
-    for g in sorted((g for p in row for g in p.glyphs if g.char not in " \t"), key=lambda g: g.x):
-        if not any(g.char == q.char and g.x - q.x < SAME_PLACE * own for q in glyphs[-2:]):
-            glyphs.append(g)
-    out = " " * round((glyphs[0].x - left) / width) + glyphs[0].char
-    for a, b in itertools.pairwise(glyphs):
+    glyphs: list[tuple[Glyph, int]] = []  # with the number of spaces that the PDF draws before it
+    for p in row:
+        drawn = 0
+        for g in p.glyphs:
+            if g.char in " \t":
+                drawn += 1
+            else:
+                glyphs.append((g, drawn))
+                drawn = 0
+    glyphs.sort(key=lambda t: t[0].x)
+    first = glyphs[0][0]
+    # spaces that the PDF draws have the width of their line, and an indented position has not
+    out = " " * (round((row[0].start - left) / width) + round((first.x - row[0].start) / own))
+    out += first.char
+    last = [first]
+    for b, drawn in glyphs[1:]:
+        if any(b.char == q.char and b.x - q.x < SAME_PLACE * own for q in last[-2:]):
+            continue
+        a = last[-1]
         # in a body font, the box of a glyph is all there is: it has no columns
         gap = (b.x - (a.x + own if a.mono and a.char.isascii() else a.end)) / own
-        spaces = round(gap) or int(gap > MIN_SPACE and not (a.mono and b.mono))
+        if a.mono and b.mono:
+            spaces = round(gap) or int(drawn > 0 and gap > 0)
+        else:
+            spaces = drawn or round(gap) or int(gap > MIN_SPACE)
         out += " " * max(0, spaces) + b.char
+        last.append(b)
     return out
 
 
@@ -254,9 +280,12 @@ def read_box(pieces: list[Piece], box: tuple[float, float, float, float]) -> Rea
         return None
     if any(row[0].text.startswith("\t") for row in code):
         return None
-    left = min(g.x for row in code for p in row for g in p.glyphs)
+    left = min(p.start for row in code for p in row)
     lines = _without_numbers([_text(row, left, width) for row in code])
-    pitch = min([*(g for g in gaps if g >= MIN_PITCH * size), 1.5 * size])
+    # the smallest distance that two pairs of lines have, because one pair can be tighter by accident
+    steps = [g for g in gaps if g >= MIN_PITCH * size]
+    twice = [g for g in steps if sum(abs(g - q) <= 0.05 * g for q in steps) > 1]
+    pitch = min([*(twice or steps), 1.5 * size])
     out = lines[:1]
     for gap, ln in zip(gaps, lines[1:], strict=True):
         if gap > BLANK_GAP * pitch:

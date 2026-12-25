@@ -14,6 +14,12 @@ All notable changes to this project are documented here. The format is based on
   reading would lose a line or repeat a line of another block, or when it has tabs. A caption or a margin note inside a code box becomes
   text. This applies to local and remote mode, not to cloud mode yet. The merge reports `code_read` and
   `code_read_alone`.
+- **The layout of code comes from the page.** When a MinerU pass has the characters that the page shows, the
+  block gets the spaces, the blank lines and the indentation of the page. A backslash that MinerU added,
+  such as `\${HOME}`, goes. When both passes agree and the hybrid pass joined a long line, it stays joined, because the lines that the page
+  wraps are often not valid code. Tabs stay. This applies to local and remote mode. The merge reports
+  `code_laid_out`. Correct code gets fewer comments that its indentation may be broken, because the page
+  confirms it.
 
 ### Fixed
 - **Captions and sentences beside a block are no longer lost.** MinerU can attach the caption of a listing, or

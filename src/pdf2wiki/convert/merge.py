@@ -2196,7 +2196,8 @@ def settle_by_text_layer(pipe_body: str, hybrid_body: str, rows: list[Row]) -> s
     return "\n".join(out) if lost_only else None
 
 
-MIN_KEPT = 0.5  # share of a line's characters that the reading must have, or the line is lost
+MIN_KEPT = 0.7  # share of a line's characters that the reading must have, or the line is lost
+COMMON_LINE = re.compile(r"\W*(begin|else|end|pass|return)?\W*")  # in most blocks: tells nothing
 MAX_ALIGN = 100_000_000  # characters of a body x characters of its reading
 
 
@@ -2207,48 +2208,88 @@ def _plain_lines(body: str) -> list[str]:
     return [k for ln in strip_listing_numbers(text).split("\n") if (k := _norm_line(ln))]
 
 
-def _keeps_lines(body: str, shown: str) -> bool:
-    """Does `shown` (a match key) have each line of this body, in order? Some characters can differ,
-    because a pass makes errors. A line that is not there at all is outside the box: a listing over a
-    page break, that MinerU joined."""
-    lines = _plain_lines(body)
+def _coverage(lines: list[str], shown: str) -> list[float]:
+    """For each line (a match key), the share of its characters that `shown` has, in order. A pass makes
+    errors, so a line of the page can have a share below 1."""
     text = "".join(lines)
-    if _is_subsequence(text, shown):
-        return True
     if len(text) * len(shown) > MAX_ALIGN:  # the time of the comparison grows with the product
-        return False
+        return [0.0] * len(lines)
     have = [False] * len(text)
     pairs = difflib.SequenceMatcher(None, text, shown, autojunk=False)
     for a, _, n in pairs.get_matching_blocks():
         have[a : a + n] = [True] * n
-    at = 0
+    out, at = [], 0
     for ln in lines:
-        if sum(have[at : at + len(ln)]) < MIN_KEPT * len(ln):
-            return False
+        out.append(sum(have[at : at + len(ln)]) / len(ln))
         at += len(ln)
-    return True
+    return out
 
 
-def compare_reading(pipe_body: str, hybrid_body: str, reading: "Reading") -> str | None:
+def _without_notes(lines: list[str], notes: list[str]) -> list[str]:
+    """The lines of a pass (match keys) without the notes that the reader found in the box."""
+    keys = [k for n in notes if (k := _norm_line(n))]
+    out = []
+    for ln in lines:
+        if ln in keys:
+            continue
+        end = next((k for k in keys if len(k) > 3 and ln.endswith(k)), "")
+        out.append(ln[: len(ln) - len(end)])
+    return out
+
+
+def _page_words(blocks: list[Block], code: Block) -> list[str]:
+    """The words of each text that the Markdown shows on the page of this code block, except code."""
+    out = []
+    for o in blocks:
+        if o.abs_page != code.abs_page or o.type in (*DROP, "code"):
+            continue
+        parts = [o.text if o.type in ("text", "equation") else "", o.table_body or ""]
+        parts += [str(x) for x in (*o.list_items, *o.image_caption, *o.table_caption)]
+        parts += [str(x) for x in o.chart_caption]
+        out.append(_words(" ".join(p or "" for p in parts)))
+    return out
+
+
+def _words(text: str) -> str:
+    return " " + " ".join(re.findall(r"\w+", text)) + " "
+
+
+def compare_reading(
+    pipe_body: str, hybrid_body: str, reading: "Reading", others: Sequence[Block] = ()
+) -> str | None:
     """The passes disagree. What does the page say? 'agrees': one pass has the characters of the
-    reading. 'alone': no pass has them. None: the reading would lose a line of the pipeline pass."""
-    want = "".join(_norm_line(ln) for ln in reading.lines)
-    pipe, vlm = ("".join(_plain_lines(b)) for b in (pipe_body, hybrid_body))
-    if want == pipe:
+    reading. 'alone': no pass has them. None: the reading is not this block. It would lose a line of the
+    pipeline pass (a listing over a page break, that MinerU joined), or it has a line that another block
+    has too. `others` = the other blocks of the page."""
+    lines = [k for ln in reading.lines if (k := _norm_line(ln))]
+    want = "".join(lines)
+    pipe = _without_notes(_plain_lines(pipe_body), reading.notes)
+    if want == "".join(pipe):
         return "agrees"
-    if not _keeps_lines(pipe_body, want + _norm_line("".join(reading.notes))):
+    if not _is_subsequence("".join(pipe), want) and min(_coverage(pipe, want)) < MIN_KEPT:
         return None
-    return "agrees" if want == vlm else "alone"
+    if _is_subsequence(want, "".join(pipe)):
+        extra = []
+    else:
+        shares = _coverage(lines, "".join(pipe))
+        extra = [ln for ln, share in zip(reading.lines_of_code, shares, strict=True) if share < 0.5]
+    for o in others:
+        if o.type == "code":
+            have = _plain_lines(o.code_body)
+            if any((k := _norm_line(ln)) in have and not COMMON_LINE.fullmatch(k) for ln in extra):
+                return None
+        elif o.type not in DROP:
+            words = _words(" ".join([o.text or "", *map(str, o.list_items)]))
+            if any(len(_words(ln)) > 8 and _words(ln) in words for ln in extra):
+                return None
+    vlm = _without_notes(_plain_lines(hybrid_body), reading.notes)
+    return "agrees" if want == "".join(vlm) else "alone"
 
 
 def _note_blocks(code: Block, notes: list[str], blocks: list[Block]) -> list[dict[str, Any]]:
-    """A text block for each caption or margin note that was inside a code box, unless another block
-    of the page has it already."""
-    others = [
-        _norm_line(json.dumps([v for k, v in o.raw.items() if k[0] != "_"], ensure_ascii=False))
-        for o in blocks
-        if o.abs_page == code.abs_page and o.bbox != code.bbox
-    ]
+    """A text block for each caption or margin note that was inside a code box, unless the Markdown has
+    it already in another block of the page."""
+    shown = _page_words(blocks, code)
     return [
         {
             "type": "text",
@@ -2259,7 +2300,7 @@ def _note_blocks(code: Block, notes: list[str], blocks: list[Block]) -> list[dic
             "_src": "base",
         }
         for note in notes
-        if not any(_norm_line(note) in o for o in others)
+        if not any(_words(note) in words for words in shown)
     ]
 
 
@@ -2332,7 +2373,7 @@ def merge(
         if isinstance(bt, str) and bt.strip() in wm:
             st["noise_dropped"] += 1
             continue  # per-page watermark (auto-detected)
-        b = b.copy()
+        source, b = b, b.copy()
         b.src = "base"  # _imgdir already set per-pass in run_mineru
         if t == "table":
             m = best(hy["table"].get(b.abs_page, []), b)
@@ -2402,8 +2443,11 @@ def merge(
                     disp, reindented = transplant_indent(hy_body, pi_body)
                     reading = read_code(b.abs_page, b.bbox) if read_code and b.bbox else None
                     says = None
-                    if reading and not tl_code and not re.search(r"^ *\t", disp, re.M):
-                        says = compare_reading(pi_body, hy_body, reading)
+                    if reading and not tl_code and "\t" not in disp:
+                        others = [
+                            o for o in base_blocks if o.abs_page == b.abs_page and o is not source
+                        ]
+                        says = compare_reading(pi_body, hy_body, reading, others)
                     if reading and says:
                         b.code_body = "\n".join(reading.lines)
                         b.code_path = "textlayer"
@@ -2670,7 +2714,8 @@ def render(b: Block) -> str:
         if b.raw.get("_hy_code_only") and not b.tokens_vouched:  # nothing in the PDF vouched
             flag = "<!-- code-verify: code from the hybrid VLM only (no monospace text layer to check the tokens); verify manually. -->\n"
         elif b.code_flag and b.code_path == "textlayer":
-            flag = "<!-- code-verify: code read from the PDF text layer; neither MinerU pass agrees with it. -->\n"
+            flag = "<!-- code-verify: code read from the PDF text layer; neither MinerU pass agrees with it"
+            flag += "; still fails a Python parse check. -->\n" if ti == "unparsed" else ". -->\n"
         elif b.code_flag:  # divergence: displayed body is now the pipeline (correct) tokens
             if ti == "unparsed":
                 how = "indented from the PDF text layer (still fails a Python parse check; verify manually)"
@@ -2696,7 +2741,9 @@ def render(b: Block) -> str:
 
         # MinerU already fenced it (with a language): keep it only if the body is exactly one
         # closed block. A body that only STARTS with a fence (Markdown about Markdown) is wrapped.
-        if body.lstrip().startswith("```"):
+        # A body from the code reader has no fence of MinerU: a fence there is printed on the page.
+        read = b.code_path == "textlayer" and ti and not b.raw.get("_tl_code")
+        if body.lstrip().startswith("```") and not read:
             found = list(fence_blocks(body.strip()))
             if len(found) == 1 and found[0].raw == body.strip():
                 return flag + body

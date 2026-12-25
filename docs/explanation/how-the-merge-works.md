@@ -65,13 +65,16 @@ each glyph in the box of the pipeline block, and it gives:
 - the indentation, from the left edge of the block;
 - a blank line where the distance between two lines is larger than the line pitch.
 
-Printed line numbers and callout markers go. Numbers are line numbers only when they count up by one
-in a column of their own. A caption or a margin note in the box is not code: it becomes a text block after
+Printed line numbers and callout markers go. Numbers are line numbers only when they go up, mostly by
+one, in a column of their own. A caption or a margin note in the box is not code: it becomes a text block after
 the code, when no other block of the page has it.
 
-A reading is used only when it keeps each line of the pipeline block. When MinerU joins a listing over a
-page break, the box holds the first part only, and the reading would lose the rest. A block with tabs
-keeps the code of the passes, because spaces would break a Makefile.
+A reading is used only when it has at least 70 % of the characters of each line of the pipeline block, in
+order. The pipeline pass loses some characters, but a line that is not there at all is outside the box:
+MinerU joined a listing over a page break. A reading is also refused when it repeats a line of another
+block of the page, or when two rows print over each other, such as an exponent. A block with tabs keeps
+the code of the passes, because spaces would break a Makefile. Code from the layout relabel does not use
+the code reader.
 
 The code reader works on blocks where the passes diverge, in local and remote mode. Cloud mode does not
 have it yet.
@@ -116,8 +119,8 @@ No number can change. The converter compares the numbers digit by digit, because
 digits. A number on one side only is not a change. The title of the box becomes bold text, not a
 heading.
 
-The result: you never get hallucinated code silently. When the passes diverge, the output has code that
-the PDF confirms, or the pipeline tokens with a visible flag.
+The result: you never get hallucinated code silently. When the passes diverge, the output has the code of
+the PDF, or the pipeline tokens. A visible flag is there when no pass agrees with the PDF.
 
 ## Characters the extraction lost
 

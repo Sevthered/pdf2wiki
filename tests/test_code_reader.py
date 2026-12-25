@@ -204,3 +204,161 @@ def test_without_a_reader_nothing_changes():
     vlm = [{"type": "code", "code_body": WRONG, "bbox": box(4), "abs_page": 0}]
     final, st = m.merge(base, vlm, set(), lines_at=m.text_layer_lines(doc, lambda s: None))
     assert final[0]["_code_path"] == "flagged" and st["code_flagged"] == 1
+
+
+# ---------- what the reviews of this change found ----------
+
+HALF = [(0, 0, "def half(x):"), (4, 1, "y = x / 2")]
+
+
+@pytest.mark.parametrize(
+    ("note", "tail"),
+    [("Then return the result", "return y"), ("Prints one element and drops it", "end")],
+)
+def test_the_letters_of_a_note_do_not_hide_a_lost_line(note, tail):
+    doc = page_with(*HALF, (22, 1, note, "helv"))
+    (b,), _ = merged(doc, f"def half(x):\ny = x 2\n{tail}", "def half(X):\n    y = x / 2", box(2))
+    assert b.code_body.endswith(tail) and b.code_path == "flagged"
+
+
+def test_a_part_of_a_line_outside_the_box_is_not_lost():
+    doc = page_with((0, 0, "a = 1 / 2"), (0, 1, "foo(alpha)"))
+    (b,), _ = merged(doc, "a = 1 2\nfoo(alpha) bar(b)", "a = 1 / 3\nfoo(alpha) bar(b)", box(2))
+    assert "bar(b)" in b.code_body
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"type": "header", "text": "Final sum of all"},  # the Markdown does not have it
+        {"type": "image", "img_path": "images/Final sum.jpg"},
+        {"type": "code", "code_body": "z = 0", "code_caption": ["Final sum"]},
+        {"type": "text", "text": "Final summary"},
+    ],
+)
+def test_a_note_stays_when_no_other_text_of_the_page_shows_it(other):
+    doc = page_with(*HALF, (22, 1, "Final sum", "helv"))
+    other = {"bbox": [0, 0, 60, 60], "abs_page": 0, **other}
+    blocks, _ = merged(doc, "def half(x):\ny = x 2", "def half(X):\n    y = x 2", box(2), [other])
+    assert "Final sum" in [b.text for b in blocks]
+
+
+@pytest.mark.parametrize("lift", [0, 2.5, 4, -4])
+def test_a_note_on_a_row_of_its_own_is_not_code_and_adds_no_blank_lines(lift):
+    code = [(0, 0, "a = 1"), (0, 1, "b = 2"), (0, 2, "c = 3"), (0, 4, "d = 4")]
+    notes = [(22, 1, "Sets both", "helv", lift), (22, 2, "of them", "helv", lift)]
+    got = read(page_with(*code, *notes), box(5))
+    assert got.lines == ["a = 1", "b = 2", "c = 3", "", "d = 4"]
+    assert got.notes == ["Sets both", "of them"]
+
+
+def test_a_listing_beside_this_one_stays_out():
+    left = [(0, i, ln) for i, ln in enumerate(["for a in b:", "    if a:", "        c()", "}"])]
+    right = [(17, 0, "x = 1"), (17, 1, "y = 2"), (17, 3, "z = 3")]
+    assert read(page_with(*left, *right), box(4, 14, col=17)).lines == [
+        "x = 1",
+        "y = 2",
+        "",
+        "z = 3",
+    ]
+
+
+def test_a_line_of_another_block_is_not_repeated():
+    doc = page_with(*((0, i, ln) for i, ln in enumerate(["a = 1 / 2", "b = 2", "c = 3", "d = 4"])))
+    more = {"type": "code", "code_body": "c = 3\nd = 4", "bbox": box(2, line=2), "abs_page": 0}
+    blocks, _ = merged(doc, "a = 1 2\nb = 2", "a = 1 / 3\nb = 2", box(4), [more])
+    assert "c = 3" not in blocks[0].code_body
+
+
+@pytest.mark.parametrize("title", ["Listing 2.1 A loop", "Example 2-1. A loop"])
+def test_a_caption_that_the_pipeline_put_in_the_code_becomes_text(title):
+    code = [(0, 2 + i, ln) for i, ln in enumerate(CODE) if ln]
+    doc = page_with((0, 0, title, "helv"), (0, 1, "in the list", "helv"), *code)
+    blocks, _ = merged(doc, f"{title}\nin the list\n{LOST}", WRONG, box(6))
+    assert blocks[0].code_body == GOOD
+    assert [b.text for b in blocks[1:]] == [title, "in the list"]
+
+
+def test_line_numbers_with_a_jump_go_and_a_gutter_outside_the_box_stays_out():
+    code = ["a = 1", "b = 2", "c = 3", "d = 4"]
+    rows = [(4, i, ln) for i, ln in enumerate(code)]
+    doc = page_with(*rows, *((0, i, n) for i, n in enumerate(["1", "2", "4", "5"])))
+    assert read(doc, box(4)).lines == code
+    assert read(doc, box(2, col=4)).lines == code[:2]
+
+
+def test_code_after_a_symbol_of_a_body_font_stays():
+    doc = page_with((0, 0, "b = g(a)"), (14, 0, "=>", "helv"), (18, 0, "c = h(b)"))
+    got = read(doc, box(1))
+    assert got.lines[0].split() == ["b", "=", "g(a)", "=>", "c", "=", "h(b)"] and got.notes == []
+
+
+def test_a_line_that_is_drawn_two_times_for_bold_is_read_one_time():
+    doc = page_with((0, 0, "for xx in items:"), (0.05, 0, "for xx in items:"))
+    assert read(doc, box(1)).lines == ["for xx in items:"]
+
+
+def test_a_block_with_a_tab_inside_a_line_stays_as_it_was():
+    doc = page_with((0, 0, "a := 1 / b"), (15, 0, "// one"))
+    (b,), _ = merged(doc, "a := 1 b\t// one", "a := 1 / c\t// one", box(1))
+    assert "\t" in b.code_body
+
+
+def test_an_exponent_is_not_read_as_a_digit_of_the_number():
+    doc = page_with((0, 0, "a = 10"), (6, 0, "2", "cour", 4), (0, 1, "b = 1"))
+    assert read(doc, box(2)) is None
+
+
+def test_the_letter_beside_a_callout_goes(monkeypatch):
+    glyph = lambda x, c: {"c": c, "origin": (x, 100), "bbox": (x, 92, x + 6, 102)}  # noqa: E731
+    text = "x = a / b ❶ B"
+    chars = [glyph(100 + 6 * i, c) for i, c in enumerate(text)]
+    span = {"flags": 8, "font": "Code", "size": 10, "chars": chars}
+    raw = {"blocks": [{"lines": [{"dir": (1, 0), "spans": [span]}]}]}
+
+    class Page:
+        rotation = 0
+        rect = pymupdf.Rect(0, 0, 500, 500)
+        get_fonts = staticmethod(lambda full: [])
+        get_text = staticmethod(lambda kind, flags: raw)
+
+    class Doc:
+        page_count = 1
+        __getitem__ = staticmethod(lambda i: Page())
+
+    assert read(Doc(), box(1)).lines == ["x = a / b"]
+
+
+def test_a_page_that_cannot_be_opened_does_not_stop_the_book():
+    class Doc:
+        page_count = 1
+
+        def __getitem__(self, i):
+            raise RuntimeError("bad page")
+
+    said = []
+    assert code_reader(Doc(), said.append)(0, box(1)) is None and "bad page" in said[0]
+
+
+def test_a_fence_that_the_page_prints_stays_visible():
+    lines = ["```python", "x = 1 / 2", "```"]
+    doc = page_with(*((0, i, ln) for i, ln in enumerate(lines)))
+    (b,), _ = merged(doc, "```python\nx = 1 2\n```", "x = 1 / 3", box(3))
+    assert b.code_path == "textlayer"
+    assert m.render(b).endswith(
+        "````python\n```python\nx = 1 / 2\n```\n````"
+    ) or "````\n```python" in m.render(b)
+
+
+def test_the_comment_tells_when_the_code_does_not_parse():
+    doc = page_with((0, 0, "def f(x):"), (0, 1, "return x / 2"))
+    (b,), _ = merged(doc, "def f(x):\nreturn x 2", "def f(X):\nreturn x / 2", box(2))
+    assert "still fails a Python parse check" in m.render(b)
+
+
+def test_a_brace_that_the_pipeline_lost_is_back_also_when_another_block_has_one():
+    lines = ["void f()", "{", "    g();", "}"]
+    doc = page_with(*((0, i, ln) for i, ln in enumerate(lines)))
+    more = {"type": "code", "code_body": "{\nh();\n}", "bbox": box(2, line=9), "abs_page": 0}
+    blocks, _ = merged(doc, "void f()\ng();", "void F()\n{\n    g();\n}", box(4), [more])
+    assert blocks[0].code_body == "\n".join(lines)

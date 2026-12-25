@@ -19,7 +19,6 @@ from typing import Any, NamedTuple
 
 from .merge import (
     CALLOUT,
-    CAPTION,
     COMMENT_START,
     INVISIBLE,
     LINENUM,
@@ -35,8 +34,11 @@ MAX_BLANK = 2  # a larger gap is a picture or a caption, not empty lines
 MIN_STEPS = 8  # pairs of glyphs that give one line a width of its own
 MIN_SPACE = 0.3  # columns: a space beside a glyph of a body font can be this narrow
 NOTE_GAP = 2.5  # columns between the code and a note at its right side
-OUTDENT = 14  # columns: a line of the same code can start this far left of the box; a line of
-# another text column starts further away
+OUTDENT = 14  # columns: a closing brace of the same code can be this far left of the box
+MIN_PITCH = 0.8  # font sizes: a smaller distance is not from one line of code to the next
+MIN_ROW_GAP = 0.5  # font sizes: rows that are closer print over each other, such as an exponent
+SAME_PLACE = 0.3  # columns: the same glyph again this close is a bold effect, not a character
+CAPTION = re.compile(r"\s*(Listing|Figure|Table|Example|Program|Snippet)\s+[A-Z]?[\d.-]*\d")
 
 
 class Glyph(NamedTuple):
@@ -78,6 +80,10 @@ class Reading(NamedTuple):
     lines: list[str]  # the code; "" is a blank line
     notes: list[str]  # text in the box that is not code: captions and margin notes
 
+    @property
+    def lines_of_code(self) -> list[str]:
+        return [ln for ln in self.lines if ln]
+
 
 ReadCode = Callable[[int, list[float]], "Reading | None"]
 
@@ -89,26 +95,36 @@ def page_pieces(doc: Any, page: Any, say: Callable[[str], None]) -> list[Piece]:
     equal = _equal_width_fonts(doc, page, say)
     flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
     out = []
-    for ln in (
-        ln for b in page.get_text("rawdict", flags=flags)["blocks"] for ln in b.get("lines", [])
-    ):
+    blocks = page.get_text("rawdict", flags=flags)["blocks"]
+    for ln in (ln for b in blocks for ln in b.get("lines", [])):
         if abs(ln.get("dir", (1, 0))[0] - 1) > 0.01:
             continue
-        glyphs: list[Glyph] = []
-        size = y = 0.0
+        parts: list[tuple[float, float, list[Glyph]]] = []  # (baseline, size, glyphs)
+        callout_at = None  # (part, number of its glyphs) where the last callout marker was
         for s in ln["spans"]:
             mono = bool(s["flags"] & 8 or MONO_FONT.search(s["font"]) or s["font"] in equal)
             for c in s["chars"]:
                 char = c["c"].translate(INVISIBLE).translate(SPACES)
-                if not char or (char == " " and not glyphs) or CALLOUT.match(char):
-                    continue
-                if char != " " and not size:
-                    size, y = s["size"], c["origin"][1]
-                glyphs.append(Glyph(c["origin"][0], c["bbox"][2], char, mono))
-        while glyphs and glyphs[-1].char in " \t":
-            glyphs.pop()
-        if glyphs:
-            out.append(Piece(y, size, glyphs))
+                y = c["origin"][1]
+                if CALLOUT.match(char):
+                    callout_at = (len(parts), len(parts[-1][2]) if parts else 0)
+                elif (
+                    char
+                    and char not in " "
+                    and (not parts or abs(parts[-1][0] - y) > 0.1 * s["size"])
+                ):
+                    parts.append((y, s["size"], []))  # a raised character has a baseline of its own
+                if char and parts and not CALLOUT.match(char):
+                    parts[-1][2].append(Glyph(c["origin"][0], c["bbox"][2], char, mono))
+        if callout_at and callout_at[0] == len(parts):
+            tail = parts[-1][2][callout_at[1] :] if parts else []
+            if len(t := "".join(g.char for g in tail).strip()) == 1 and t.isalpha():
+                del parts[-1][2][callout_at[1] :]  # the letter beside the circle: `(1) B`
+        for y, size, glyphs in parts:
+            while glyphs and glyphs[-1].char in " \t":
+                glyphs.pop()
+            if glyphs:
+                out.append(Piece(y, size, glyphs))
     return out
 
 
@@ -138,26 +154,49 @@ def _rows(pieces: list[Piece]) -> list[list[Piece]]:
     return [sorted(row, key=lambda p: p.x0) for row in rows]
 
 
-def _split_notes(row: list[Piece], width: float) -> tuple[list[Piece], list[Piece]]:
-    """(the code, the notes) of one printed line. A note is body text after a gap, but a comment can
-    have a body font too."""
-    if all(p.mono < 0.5 for p in row):
+def _split_notes(rows: list[list[Piece]], width: float) -> tuple[list[list[Piece]], list[str]]:
+    """(the rows of code, the notes). A caption is body text at the top or the bottom. A margin note is
+    body text at the right side of the code: after a gap in a row of code, or in a row of its own. A
+    comment can have a body font too, and it is code."""
+    code: list[list[Piece]] = []
+    notes = []
+    caption = False  # the row before is a caption, which can go on
+    solid = [row for row in rows if any(p.mono >= 0.5 for p in row)]
+    for row in rows:
         text = " ".join(p.text for p in row)
-        return ([], row) if CAPTION.match(text) else (row, [])
-    code: list[Piece] = []
-    for i, p in enumerate(row):
-        far = bool(code) and p.x0 - code[-1].x1 > NOTE_GAP * width
-        if far and p.mono < 0.5 and not COMMENT_START.match(p.text):
-            return code, row[i:]
-        code.append(p)
-    return code, []
+        if row not in solid and not COMMENT_START.match(text):
+            near = sorted(solid, key=lambda q: abs(q[0].y - row[0].y))[:2]
+            right = max((p.x1 for q in near for p in q if p.mono >= 0.5), default=row[0].x0)
+            caption = bool(CAPTION.match(text)) or (caption and row[0].x0 <= right)
+            if caption or row[0].x0 - right > NOTE_GAP * width:
+                notes.append(text)
+                continue
+        caption = False
+        end = max((i for i, p in enumerate(row) if p.mono >= 0.5), default=len(row) - 1) + 1
+        rest = row[end:]
+        # the text of a comment follows its sign: only a gap starts a note
+        k = next(
+            (
+                i
+                for i, p in enumerate(rest)
+                if p.x0 - row[end + i - 1].x1 > NOTE_GAP * width and not COMMENT_START.match(p.text)
+            ),
+            len(rest),
+        )
+        code.append(row[: end + k])
+        if rest[k:]:
+            notes.append(" ".join(p.text for p in rest[k:]))
+    return code, notes
 
 
 def _text(row: list[Piece], left: float, width: float) -> str:
     """One line of code, with as many spaces in each gap as the page shows. A line can be drawn
     narrower than the others to make it fit, so a gap is counted in the width of its own line."""
     own = _column_width(row, at_least=MIN_STEPS) or width
-    glyphs = sorted((g for p in row for g in p.glyphs if g.char not in " \t"), key=lambda g: g.x)
+    glyphs: list[Glyph] = []
+    for g in sorted((g for p in row for g in p.glyphs if g.char not in " \t"), key=lambda g: g.x):
+        if not any(g.char == q.char and g.x - q.x < SAME_PLACE * own for q in glyphs[-2:]):
+            glyphs.append(g)
     out = " " * round((glyphs[0].x - left) / width) + glyphs[0].char
     for a, b in itertools.pairwise(glyphs):
         # in a body font, the box of a glyph is all there is: it has no columns
@@ -169,16 +208,18 @@ def _text(row: list[Piece], left: float, width: float) -> str:
 
 def _without_numbers(lines: list[str]) -> list[str]:
     """Without the printed line numbers. Each number becomes spaces, so the code keeps its columns.
-    The numbers must be a gutter: they count up by one from 1 or more, no other line starts at their
-    left, and most of them have code. Else they are data, such as the output `0 1 2` of a loop."""
+    The numbers must be a gutter: they go up from 1 or more, mostly by one, no other line starts at
+    their left, and most of them have code. Else they are data, such as the output `0 1 2` of a loop."""
     found = [(m, len(ln) - len(ln.lstrip())) for ln in lines if (m := LINENUM.match(ln))]
     others = [len(ln) - len(ln.lstrip()) for ln in lines if ln.strip() and not LINENUM.match(ln)]
     nums = [int(m[1]) for m, _ in found]
+    steps = [b - a for a, b in itertools.pairwise(nums)]
     if (
         len(nums) < 3
         or len(nums) < 0.6 * (len(nums) + len(others))
         or nums[0] < 1
-        or any(b - a != 1 for a, b in itertools.pairwise(nums))
+        or min(steps) < 1
+        or steps.count(1) * 2 < len(steps)
         or min(others, default=99) <= max(lead for _, lead in found)
         or sum(bool(m[2]) for m, _ in found) * 2 < len(nums)
     ):
@@ -187,8 +228,8 @@ def _without_numbers(lines: list[str]) -> list[str]:
 
 
 def read_box(pieces: list[Piece], box: tuple[float, float, float, float]) -> Reading | None:
-    """The code in `box` (points). None: the text layer has no monospace text there, or it has tab
-    characters as indentation, and to write spaces for them breaks a Makefile."""
+    """The code in `box` (points). None: the text layer has no monospace text there, two rows print over
+    each other, or tab characters are the indentation, and spaces would break a Makefile."""
     x0, y0, x1, y1 = box
     level = [p for p in pieces if y0 - 3 <= p.y - 0.3 * p.size <= y1 + 3]
     inside = [p for p in level if x0 - 5 <= (p.x0 + p.x1) / 2 <= x1 + 5]
@@ -196,26 +237,26 @@ def read_box(pieces: list[Piece], box: tuple[float, float, float, float]) -> Rea
     width = _column_width(inside) or (median(boxes) if boxes else 0)  # each line is one character
     if not width:
         return None
-    # a brace or a first line that starts left of the box
-    inside += [
-        p for p in level if p not in inside and p.mono > 0.9 and x0 - OUTDENT * width < p.x0 < x0
-    ]
-    code: list[list[Piece]] = []
-    notes = []
-    for row in _rows(inside):
-        mine, note = _split_notes(row, width)
-        if mine:
-            code.append(mine)
-        if note:
-            notes.append(" ".join(p.text for p in note))
+    rows = _rows(inside)
+    # a closing brace left of the box. Not a line number, or the code of a column beside this one
+    for p in level:
+        short = p.mono > 0.9 and len(p.text) <= 3 and not p.text[0].isalnum()
+        alone = all(abs(p.y - q.y) > MIN_ROW_GAP * p.size for q in level if q is not p)
+        if short and alone and x0 - OUTDENT * width < p.x0 < x0 and p not in inside:
+            rows.append([p])
+    rows.sort(key=lambda row: row[0].y)
+    code, notes = _split_notes(rows, width)
     if not code:
+        return None
+    gaps = [b[0].y - a[0].y for a, b in itertools.pairwise(code)]
+    size = median(p.size for row in code for p in row)
+    if any(gap < MIN_ROW_GAP * size for gap in gaps):
         return None
     if any(row[0].text.startswith("\t") for row in code):
         return None
     left = min(g.x for row in code for p in row for g in p.glyphs)
     lines = _without_numbers([_text(row, left, width) for row in code])
-    gaps = [b[0].y - a[0].y for a, b in itertools.pairwise(code)]
-    pitch = min([*(g for g in gaps if g > 2), 1.5 * code[0][0].size])
+    pitch = min([*(g for g in gaps if g >= MIN_PITCH * size), 1.5 * size])
     out = lines[:1]
     for gap, ln in zip(gaps, lines[1:], strict=True):
         if gap > BLANK_GAP * pitch:
@@ -229,19 +270,22 @@ def read_box(pieces: list[Piece], box: tuple[float, float, float, float]) -> Rea
 def code_reader(doc: Any, say: Callable[[str], None]) -> ReadCode:
     """read(page, box) for MinerU's boxes, which are in a 0-1000 frame. Each page is read once. A
     rotated page, or one that cannot be read, has no reading: MinerU's code stays."""
-    cache: dict[int, list[Piece]] = {}
+    cache: dict[int, tuple[list[Piece], float, float]] = {}
 
     def read(pno: int, bb: list[float]) -> Reading | None:
         if not 0 <= pno < doc.page_count:
             return None
-        page = doc[pno]
-        if pno not in cache:
-            try:
-                cache[pno] = [] if page.rotation else page_pieces(doc, page, say)
-            except Exception as e:  # said, never hidden: the book must still finish
-                say(f"code reader: page {pno} unreadable, skipped: {e!r}")
-                cache[pno] = []
-        w, h = page.rect.width / 1000, page.rect.height / 1000
-        return read_box(cache[pno], (bb[0] * w, bb[1] * h, bb[2] * w, bb[3] * h))
+        try:
+            if pno not in cache:
+                cache[pno] = ([], 0, 0)  # also when the page cannot be read
+                page = doc[pno]
+                if not page.rotation:
+                    w, h = page.rect.width / 1000, page.rect.height / 1000
+                    cache[pno] = (page_pieces(doc, page, say), w, h)
+            pieces, w, h = cache[pno]
+            return read_box(pieces, (bb[0] * w, bb[1] * h, bb[2] * w, bb[3] * h))
+        except Exception as e:  # said, never hidden: the book must still finish
+            say(f"code reader: page {pno} unreadable, skipped: {e!r}")
+            return None
 
     return read

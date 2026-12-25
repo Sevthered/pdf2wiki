@@ -29,12 +29,15 @@ Chosen: **option 3** as the first step. MinerU decides where code is, its langua
 
 - One pass has the characters of the reading: use the reading, with no comment.
 - No pass has them: use the reading, with a `code-verify` comment.
-- The reading would lose a line of the pipeline block, or the block has tabs: the rule of 0002 stays.
+- The reading would lose a line of the pipeline block, or repeat a line of another block, or the block has
+  tabs: the rule of 0002 stays.
 
 ### Consequences
 
-- **Good:** of 1,986 code blocks in two books that were not used to write the reader,
-  99 more blocks are equal to the page and none is worse. No block where the passes agree changes.
+- **Good:** `scripts/code_score.py` on stored MinerU passes of four books, 2,950 code blocks: 129 more
+  blocks are equal to the page and none is worse. Two of the books, with 98 of the 129, were not used to
+  write the reader, only to check it. No block where the passes agree changes.
 - **Bad:** the reading trusts the text layer. Text that the PDF holds but does not show, such as white
   letters on white, becomes a part of the code. The comment marks it only when no pass agrees.
+- **Bad:** wrap arrows, and callout letters that the PDF draws apart from their circle, stay in the code.
 - **Bad:** the reader and its check use the same text layer, so an error in the text layer stays hidden.

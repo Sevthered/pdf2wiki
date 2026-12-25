@@ -20,7 +20,7 @@ monospace. Each column counts a code block when it is correct so far:
     blank     + the same blank lines inside the block
 
 A long line that the page wraps can stay in two lines, or be the one line that the author wrote. Both are
-correct. It is a wrap only when the next word had no room on the page.
+correct. It is a wrap only when the next part had no room on the page and the line is not complete.
 
 `extra` is the number of lines in code blocks that are not a code line of the page. It must not grow
 when the other numbers do: a tool that puts prose into code blocks can find more code.
@@ -74,6 +74,8 @@ FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)$")
 NOT_CODE = re.compile("[\ufffd\0␣]")  # no character in the PDF, or a wrap mark that the book adds
 MD_ESCAPE = re.compile(r"(?<!\\)\\([$*~_`#@%&!\[\]<>|-])")  # escapes that a converter adds
 QUOTES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u201c": '"', "\u201d": '"'})
+STRING = re.compile(r"\"[^\"]*\"|(?<!\w)'[^']*'|`[^`]*`")
+GOES_ON = tuple("_.-/,=+*&|\\")  # a line of code that ends with one of these is not complete
 CHUNK = re.compile(r"[_./-]*[^\s_./-]*[_./-]?")  # the least that can go to the next line at a wrap
 BLANK_GAP = 1.55  # a gap of more than this many line pitches is a blank line
 BLOCK_GAP = 2.9  # a gap of more than this many font sizes starts a new block
@@ -159,6 +161,15 @@ def _rows(page: Any) -> list[tuple[float, list[Glyph]]]:
     return [(y, sorted(r, key=lambda g: g.x)) for y, r in rows]
 
 
+def _goes_on(lines: list[str]) -> bool:
+    """Is this line of code not complete? It has an open `(`, `[` or string, or it stops at a character
+    that needs more. Two complete lines are not one line, also when the first one fills the page."""
+    text = STRING.sub("", "".join(lines))
+    if text.count('"') % 2 or text.count("`") % 2 or re.search(r"(?<!\w)'", text):
+        return True
+    return sum(map(text.count, "([")) > sum(map(text.count, ")]")) or text[-1:] in GOES_ON
+
+
 def key_blocks(page: Any, min_lines: int = 1) -> list[KeyBlock]:
     """The code blocks of a page, from the glyph positions."""
     rows = _rows(page)
@@ -182,12 +193,13 @@ def key_blocks(page: Any, min_lines: int = 1) -> list[KeyBlock]:
         close = any(abs(rows[k][0] - y) <= 1.5 * row[0].size for k in near)
         return close or not all(g.mono for g in row)
 
-    # the text area of the page. Code can have an inset, and the right one is as wide as the left one
-    prose = [row for (_, row), code in zip(rows, is_code, strict=True) if not code] or [
-        row for _, row in rows
-    ]
+    # The text area of the page, from its prose. Code can have an inset, and the right one is as wide as
+    # the left one. When code is wider than the prose, the prose does not show where the area ends
+    prose = [row for (_, row), code in zip(rows, is_code, strict=True) if not code]
     page_left = min((row[0].x for row in prose), default=0)
-    page_right = max((row[-1].x + row[-1].width for _, row in rows), default=0)
+    page_right = max((row[-1].x + row[-1].width for row in prose), default=0)
+    if any(row[-1].x > page_right for (_, row), code in zip(rows, is_code, strict=True) if code):
+        page_right = float("inf")
 
     out = []
     for ix in groups:
@@ -210,13 +222,14 @@ def key_blocks(page: Any, min_lines: int = 1) -> list[KeyBlock]:
             continue  # the text layer does not have the real code, so no answer is right
         blank = [g > BLANK_GAP * pitch for g in gaps]
         room = page_right - max(0, left - page_left)
-        wrap = []
-        for (_, row), ln, after, empty in zip(group, lines, lines[1:], blank, strict=False):
-            here, there = (len(x) - len(x.lstrip()) for x in (ln, after))
-            chunk = CHUNK.match(after.lstrip())
+        wrap: list[bool] = []
+        start = 0  # the first line of the statement, when line i goes on from the line above
+        for i, empty in enumerate(blank):
+            row, after = group[i][1], lines[i + 1].lstrip()
+            chunk = CHUNK.match(after)
             end = row[-1].x + row[-1].width * (1 + len(chunk[0] if chunk else ""))
-            full = end > room and not ln.endswith(";")
-            wrap.append(full and not empty and not 0 < here == there)
+            start = start if i and wrap[-1] else i
+            wrap.append(not empty and end > room and _goes_on(lines[start : i + 1]))
         out.append(KeyBlock(lines, blank, page.number + 1, wrap))
     return out
 

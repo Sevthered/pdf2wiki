@@ -47,8 +47,9 @@ that puts prose into code blocks can find more code.
 
 A markdown escape such as `\_` that the tool adds is not an error here, because `pdf2wiki phase5` removes it.
 When the page wraps a long line, two forms are correct: the two lines of the page, and the one line that the
-author wrote. The script takes a line as wrapped only when the next part of it had no room on the page. A tool
-that joins other lines fails.
+author wrote. The script takes a line as wrapped only when the next part of it had no room on the page, and the
+line is not complete: it has an open bracket or string, or it stops after a character such as `_` or `,`. A tool
+that joins two complete lines fails.
 
 A listing is not in the test when the PDF does not have its real text.
 
@@ -56,6 +57,6 @@ A listing is not in the test when the PDF does not have its real text.
 
 - The correct code comes from the text layer of the PDF. An error in the text layer itself stays hidden.
 - It knows code only by its monospace font.
-- It finds a wrapped line from the space at the right side of the page. A correct joined line can count as an
-  error when that space is not clear.
+- It finds the right side of the page from the prose. A correct joined line can count as an error when the
+  page has no wide prose, or when the line looks complete at the wrap.
 - It looks at code only. Tables, equations and prose are not measured.

@@ -259,3 +259,31 @@ def test_full_lines_of_one_nested_block_are_not_a_wrap():
     text = "f(\n    Dense(128, relu)\n    Dropout(0.15, x)"
     page = key_of(lambda p: wrapped_page(p, text))
     assert not any(page[0].wrap)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("z = compute(alpha, beta, gamma, d)", "print_the_result_of_it(z)"),
+        ("// removes digits past decimal place", "RandomNumber = Math.floor(randomNumber);"),
+        ("def prepare_data(inputs, labels, n):", "    classes_numbers_of_it = 10"),
+        ("if (long_array.length > 0 && ready) {", "superLongArray.shift();"),
+        ("overwritten by the checkout of this:", "    scripts/setup.sh"),
+        ("print('it is', \"done\", 'now', 1, 2, 3)", "print_the_result_of_it(z)"),
+    ],
+)
+def test_two_complete_lines_are_not_a_wrap(first, second):
+    key = key_of(lambda p: wrapped_page(p, f"{first}\n{second}"))
+    assert not any(key[0].wrap)
+    assert columns(key, first + second.strip())[0] == 0
+
+
+def test_a_page_with_no_wide_prose_has_no_wrap():
+    text = "import os\nfrom collections import (Counter,\ndefaultdict)"
+    assert not any(key_of(lambda p: listing(p, text))[0].wrap)
+
+    def with_heading(page):
+        listing(page, text)
+        page.insert_text((72, 60), "Imports", fontname="helv", fontsize=10)
+
+    assert not any(key_of(with_heading)[0].wrap)

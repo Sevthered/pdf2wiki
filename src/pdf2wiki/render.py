@@ -11,6 +11,10 @@ from .convert.block import Block
 
 
 def render_block(b: Block) -> str:
+    return "\n".join(x for x in (*b.text_above, _render_body(b), *b.text_below) if x)
+
+
+def _render_body(b: Block) -> str:
     # The typed accessors coerce BOTH a missing key and an explicit JSON null to "" (the converter
     # can emit either), so `None.strip()` / `"# " + None` can't crash and qa.review's join stays str.
     t = b.type

@@ -2357,7 +2357,8 @@ def _note_blocks(code: Block, notes: list[str], blocks: list[Block]) -> list[dic
             "_src": "base",
         }
         for note in notes
-        if not any(_words(note) in words for words in shown)
+        if not re.fullmatch(r"[A-Za-z]", note)  # the letter of a callout
+        and not any(_words(note) in words for words in shown)
     ]
 
 

@@ -512,3 +512,9 @@ def test_the_layout_of_relabelled_code_comes_from_the_page_too():
     base |= {"abs_page": 0, "_tl_code": True, "sub_type": "python"}
     final, _ = m.merge([base], [], set(), read_code=code_reader(drawn(*CODE), lambda s: None))
     assert final[0]["code_body"] == GOOD and final[0]["_code_path"] == "textlayer"
+
+
+def test_the_letter_of_a_callout_does_not_become_text():
+    doc = page_with((0, 0, "foo(a)"), (14, 0, "B", "helv"), (0, 1, "bar(b)"))
+    blocks, _ = merged(doc, "foo(a) B\nbar(b)", "foo(a)\nbar(c)", box(2))
+    assert len(blocks) == 1 and blocks[0].code_body.split("\n")[1:-1] == ["foo(a)", "bar(b)"]

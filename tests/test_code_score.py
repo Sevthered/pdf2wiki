@@ -207,7 +207,12 @@ print(data)"""
 
 def wrapped_page(page, text=WRAPPED):
     listing(page, text)
-    page.insert_text((72, 60), "Some prose that is as wide as the code is on this page", fontname="helv", fontsize=10)
+    page.insert_text(
+        (72, 60),
+        "Some prose that is as wide as the code is on this page",
+        fontname="helv",
+        fontsize=10,
+    )
 
 
 @pytest.fixture(scope="module")

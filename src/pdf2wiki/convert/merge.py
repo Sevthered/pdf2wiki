@@ -35,7 +35,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlparse
 
 from .. import bookmeta
@@ -44,6 +44,9 @@ from ..slug import check_slug
 from ..stop import Stopped
 from . import mineru_cli
 from .block import Block
+
+if TYPE_CHECKING:
+    from .code_reader import ReadCode, Reading  # that module uses this one
 
 # ---------- environment ----------
 
@@ -2099,7 +2102,7 @@ def textlayer_indent(
     cache: dict[int, list[PoolEntry]] = {}
     for d in final:
         b = Block.from_dict(d)
-        if b.type != "code":
+        if b.type != "code" or b.text_layer_indent:  # a reading has the indentation of the page
             continue
         if d.get("abs_page") is None:
             st["nopage"] += 1
@@ -2193,12 +2196,80 @@ def settle_by_text_layer(pipe_body: str, hybrid_body: str, rows: list[Row]) -> s
     return "\n".join(out) if lost_only else None
 
 
+MIN_KEPT = 0.5  # share of a line's characters that the reading must have, or the line is lost
+MAX_ALIGN = 100_000_000  # characters of a body x characters of its reading
+
+
+def _plain_lines(body: str) -> list[str]:
+    """The code lines of a MinerU body as match keys: no spaces, escapes, callouts or numbers."""
+    lines = body.split("\n")
+    text = "\n".join(SUB_SUP.sub("", lines[i]) for i in _code_line_numbers(lines))
+    return [k for ln in strip_listing_numbers(text).split("\n") if (k := _norm_line(ln))]
+
+
+def _keeps_lines(body: str, shown: str) -> bool:
+    """Does `shown` (a match key) have each line of this body, in order? Some characters can differ,
+    because a pass makes errors. A line that is not there at all is outside the box: a listing over a
+    page break, that MinerU joined."""
+    lines = _plain_lines(body)
+    text = "".join(lines)
+    if _is_subsequence(text, shown):
+        return True
+    if len(text) * len(shown) > MAX_ALIGN:  # the time of the comparison grows with the product
+        return False
+    have = [False] * len(text)
+    pairs = difflib.SequenceMatcher(None, text, shown, autojunk=False)
+    for a, _, n in pairs.get_matching_blocks():
+        have[a : a + n] = [True] * n
+    at = 0
+    for ln in lines:
+        if sum(have[at : at + len(ln)]) < MIN_KEPT * len(ln):
+            return False
+        at += len(ln)
+    return True
+
+
+def compare_reading(pipe_body: str, hybrid_body: str, reading: "Reading") -> str | None:
+    """The passes disagree. What does the page say? 'agrees': one pass has the characters of the
+    reading. 'alone': no pass has them. None: the reading would lose a line of the pipeline pass."""
+    want = "".join(_norm_line(ln) for ln in reading.lines)
+    pipe, vlm = ("".join(_plain_lines(b)) for b in (pipe_body, hybrid_body))
+    if want == pipe:
+        return "agrees"
+    if not _keeps_lines(pipe_body, want + _norm_line("".join(reading.notes))):
+        return None
+    return "agrees" if want == vlm else "alone"
+
+
+def _note_blocks(code: Block, notes: list[str], blocks: list[Block]) -> list[dict[str, Any]]:
+    """A text block for each caption or margin note that was inside a code box, unless another block
+    of the page has it already."""
+    others = [
+        _norm_line(json.dumps([v for k, v in o.raw.items() if k[0] != "_"], ensure_ascii=False))
+        for o in blocks
+        if o.abs_page == code.abs_page and o.bbox != code.bbox
+    ]
+    return [
+        {
+            "type": "text",
+            "text": note,
+            "bbox": code.bbox,
+            "abs_page": code.abs_page,
+            "_imgdir": code.imgdir,
+            "_src": "base",
+        }
+        for note in notes
+        if not any(_norm_line(note) in o for o in others)
+    ]
+
+
 def merge(
     base: list[dict[str, Any]],
     hybrid: list[dict[str, Any]],
     wm: set[str],
     tiny_px2: int = 2500,
     lines_at: LinesAt | None = None,
+    read_code: "ReadCode | None" = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     base_blocks = [Block.from_dict(b) for b in base]
     hybrid_blocks = [Block.from_dict(h) for h in hybrid]
@@ -2250,6 +2321,8 @@ def merge(
         code_indent_flagged=0,
         code_textlayer=0,
         code_hybrid_only=0,
+        code_read=0,
+        code_read_alone=0,
     )
     for b in base_blocks:
         t = b.type
@@ -2327,6 +2400,21 @@ def merge(
                     # the text layer does not settle it -> pipeline tokens win: the VLM invents
                     # characters (_->.), the pipeline pass only drops them
                     disp, reindented = transplant_indent(hy_body, pi_body)
+                    reading = read_code(b.abs_page, b.bbox) if read_code and b.bbox else None
+                    says = None
+                    if reading and not tl_code and not re.search(r"^ *\t", disp, re.M):
+                        says = compare_reading(pi_body, hy_body, reading)
+                    if reading and says:
+                        b.code_body = "\n".join(reading.lines)
+                        b.code_path = "textlayer"
+                        b.code_flag = says == "alone"  # render() warns: no pass confirms the code
+                        b.tokens_vouched = True
+                        broken = indent_suspect(b.code_body)
+                        b.text_layer_indent = "unparsed" if broken else True
+                        st["code_read_alone" if b.code_flag else "code_read"] += 1
+                        final.append(b.to_dict())
+                        final += _note_blocks(b, reading.notes, base_blocks)
+                        continue
                     b.code_body = disp
                     b.code_flag = True
                     b.reindented = reindented
@@ -2581,6 +2669,8 @@ def render(b: Block) -> str:
         ti = b.text_layer_indent
         if b.raw.get("_hy_code_only") and not b.tokens_vouched:  # nothing in the PDF vouched
             flag = "<!-- code-verify: code from the hybrid VLM only (no monospace text layer to check the tokens); verify manually. -->\n"
+        elif b.code_flag and b.code_path == "textlayer":
+            flag = "<!-- code-verify: code read from the PDF text layer; neither MinerU pass agrees with it. -->\n"
         elif b.code_flag:  # divergence: displayed body is now the pipeline (correct) tokens
             if ti == "unparsed":
                 how = "indented from the PDF text layer (still fails a Python parse check; verify manually)"
@@ -2827,10 +2917,19 @@ def convert_book(
         if wm:
             say(f"watermark(s) auto-detected: {[w[:50] for w in wm]}")
         with pymupdf.open(pdf_path) as doc:
+            from .code_reader import code_reader  # it uses this module
+
             lines_at = text_layer_lines(doc, say)
             base, relabel_stats = relabel_from_hybrid(base, hybrid, lines_at)
             say(f"layout relabel: {relabel_stats}")
-            final, stats = merge(base, hybrid, wm, tiny_px2=cfg.convert.tiny_px2, lines_at=lines_at)
+            final, stats = merge(
+                base,
+                hybrid,
+                wm,
+                tiny_px2=cfg.convert.tiny_px2,
+                lines_at=lines_at,
+                read_code=code_reader(doc, say),
+            )
             say(f"text-layer indent: {textlayer_indent(final, doc, say)}")
             say(f"U+FFFD repair: {repair_fffd(final, lines_at)}")
             mark_unreadable(final, doc, say)

@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- **Code comes from the page when the two passes disagree.** When the PDF text layer did not confirm the
+  hybrid code, `convert` kept the pipeline tokens with approximate indentation. Now it reads the block
+  from the positions of the glyphs on the page: characters, spaces, indentation and blank lines. When no
+  MinerU pass has the same characters, a comment says so. A block keeps the pipeline tokens when the
+  reading would lose a line or repeat a line of another block, or when it has tabs. A caption or a margin note inside a code box becomes
+  text. This applies to local and remote mode, not to cloud mode yet. The merge reports `code_read` and
+  `code_read_alone`.
+
 ### Fixed
 - **Captions and sentences beside a block are no longer lost.** MinerU can attach the caption of a listing, or
   the sentence before or after a block, to the block itself (`code_caption`, `code_footnote`,

@@ -85,8 +85,17 @@ the fence within two non-blank lines. Prose such as "Listing 4.1 shows the class
 The converter never silently trusts VLM-transcribed code. When a code block's hybrid and pipeline
 versions diverge, the PDF text layer decides. If it confirms the hybrid version, the block has the
 characters of the PDF. Then a mark appears only for an indentation that the PDF did not confirm:
-`code confirmed by the PDF text layer; indentation from the hybrid VLM only`. If not, the block keeps the pipeline tokens. It also carries an HTML
-comment, so that a downstream reader or a human can reconcile the two:
+`code confirmed by the PDF text layer; indentation from the hybrid VLM only`. If not, the
+[code reader](../explanation/how-the-merge-works.md#the-code-reader) takes the block from the page. When
+no pass has the characters of that reading, the block has this mark:
+
+```
+<!-- code-verify: code read from the PDF text layer; neither MinerU pass agrees with it. -->
+```
+
+Sometimes there is no reading, or it would lose a line. In cloud mode there is no code reader yet. Then
+the block keeps the pipeline tokens. It also carries an HTML comment, so that a downstream reader or a
+human can reconcile the two:
 
 ```
 <!-- ⚠ code-verify: hybrid tokens diverged from pipeline; showing pipeline tokens -->
@@ -113,7 +122,9 @@ These comments are invisible in rendered Markdown. See
 | Stat | Meaning |
 |------|---------|
 | `code_verified` | Code blocks where hybrid and pipeline tokens matched (hybrid indentation kept). |
-| `code_flagged` | Code blocks where they diverged and the PDF text layer did not confirm hybrid — pipeline tokens win, block marked. |
+| `code_flagged` | Code blocks where they diverged and the PDF did not settle it — pipeline tokens win, block marked. |
+| `code_read` | Code blocks where they diverged, read from the page. One pass has the same characters, so there is no mark. |
+| `code_read_alone` | Code blocks where they diverged, read from the page. No pass has the same characters (marked). |
 | `code_hybrid_vouched` | Code blocks where they diverged, and the PDF text layer confirmed hybrid — the characters of the PDF are used, no divergence mark. |
 | `code_pipeline_only` | Code blocks with no hybrid match — pipeline body used as-is. |
 | `code_indent_flagged` | Verified or hybrid-vouched blocks whose hybrid indentation looked suspect (marked). |

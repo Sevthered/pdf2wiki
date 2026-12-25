@@ -40,7 +40,9 @@ listing numbers, captions, and markdown escapes stripped; long base64/key blobs 
   - The text layer confirms the hybrid body: use the **characters of the PDF**, with the indentation and
     the blank lines of the hybrid body. There is no divergence comment. If only the VLM gives the
     indentation, a comment says so. Counted `code_hybrid_vouched`.
-  - In all other cases: keep the **pipeline tokens**, re-apply the hybrid indentation onto them where the
+  - The text layer does not confirm it: use the reading of the [code reader](#the-code-reader). Counted
+    `code_read`, or `code_read_alone` when no pass has the same characters. The second one has a comment.
+  - There is no reading, or it would lose a line: keep the **pipeline tokens**, re-apply the hybrid indentation onto them where the
     lines align, and mark the block with a
     [`code-verify` comment](../reference/output-layout.md#code-verify-markers). Counted `code_flagged`.
 - **no hybrid match** → use the pipeline body as-is. Counted `code_pipeline_only`.
@@ -51,6 +53,33 @@ spaces of the PDF. But a PDF can place text by position and draw no spaces, as i
 after a `...` prompt. The converter then counts the characters that fit in the gap. The pipeline body
 must be the same lines with characters missing. Thus a swap never loses or repeats a line, also when
 the two passes split a listing differently or a listing runs over a page break.
+
+### The code reader
+
+MinerU tells where the code is. The code reader tells what the page shows there. It uses the position of
+each glyph in the box of the pipeline block, and it gives:
+
+- the characters of the PDF;
+- the spaces, from the width of one character. A line can be drawn narrower than the others to make it
+  fit, so each line has its own width;
+- the indentation, from the left edge of the block;
+- a blank line where the distance between two lines is larger than the line pitch.
+
+Printed line numbers and callout markers go. Numbers are line numbers only when they go up, mostly by
+one, in a column of their own. A caption or a margin note in the box is not code: it becomes a text block after
+the code, when no other block of the page has it.
+
+A reading is used only when it has at least 70 % of the characters of each line of the pipeline block, in
+order. The pipeline pass loses some characters, but a line that is not there at all is outside the box:
+MinerU joined a listing over a page break. A reading is also refused when it repeats a line of another
+block of the page, or when two rows print over each other, such as an exponent. A block with tabs keeps
+the code of the passes, because spaces would break a Makefile. Code from the layout relabel does not use
+the code reader.
+
+The code reader works on blocks where the passes diverge, in local and remote mode. Cloud mode does not
+have it yet.
+
+### Indentation from the text layer
 
 After the merge, the converter takes the **indentation from the PDF text layer** when it can. The
 PDF draws code indentation as space glyphs, or it puts each line at its indented x position. A code
@@ -90,8 +119,8 @@ No number can change. The converter compares the numbers digit by digit, because
 digits. A number on one side only is not a change. The title of the box becomes bold text, not a
 heading.
 
-The result: you never get hallucinated code silently. When the passes diverge, the output has code that
-the PDF confirms, or the pipeline tokens with a visible flag.
+The result: you never get hallucinated code silently. When the passes diverge, the output has the code of
+the PDF, or the pipeline tokens. A visible flag is there when no pass agrees with the PDF.
 
 ## Captions and attached text
 

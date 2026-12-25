@@ -192,3 +192,65 @@ def test_fences():
 def test_a_failed_block_names_the_first_column_that_fails(key):
     s = cs.score(key, [CODE.replace("\n\n", "\n").split("\n")])
     assert [why for why, _ in s.failed] == ["blank"]
+
+
+# ---------- a long line that the page wraps ----------
+
+WRAPPED = """x = 1
+data = load_data(path, seed=1, num_
+words=vocab_size)
+print(data)"""
+JOINED = """x = 1
+data = load_data(path, seed=1, num_words=vocab_size)
+print(data)"""
+
+
+def wrapped_page(page, text=WRAPPED):
+    listing(page, text)
+    page.insert_text((72, 60), "Some prose that is as wide as the code is on this page", fontname="helv", fontsize=10)
+
+
+@pytest.fixture(scope="module")
+def wrapped():
+    return key_of(wrapped_page)
+
+
+def test_the_page_wraps_only_the_line_that_was_full(wrapped):
+    assert [k.wrap for k in wrapped] == [[False, True, False]]
+
+
+def test_both_forms_of_a_wrapped_line_are_correct(wrapped):
+    assert columns(wrapped, WRAPPED) == columns(wrapped, JOINED) == [1, 1, 1, 1]
+    assert cs.score(wrapped, [JOINED.split("\n")]).counts["extra"] == 0
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        JOINED.replace("x = 1\n", "x = 1 "),  # joins two lines that are not one
+        JOINED.replace("\nprint", " print"),
+        JOINED.replace("words", "word"),  # loses a character at the wrap
+        WRAPPED.replace("num_\n", "num_\nnum_\n"),
+        JOINED.split("\nprint")[0],  # loses the last line
+    ],
+)
+def test_a_wrap_does_not_excuse_another_error(wrapped, bad):
+    assert columns(wrapped, bad)[0] == 0
+
+
+def test_the_space_at_a_wrap_can_be_there_or_not_but_other_spaces_count():
+    key = [cs.KeyBlock(["a = f(b,", "c d)"], [False], wrap=[True])]
+    assert columns(key, "a = f(b, c d)") == columns(key, "a = f(b,c d)") == [1, 1, 1, 1]
+    assert columns(key, "a = f(b, cd)") == [1, 1, 0, 0]
+
+
+def test_the_blank_lines_around_a_joined_line_count():
+    key = [cs.KeyBlock(["a(", "b)", "c"], [False, True], wrap=[True, False])]
+    assert columns(key, "a(b)\n\nc") == [1, 1, 1, 1]
+    assert columns(key, "a(b)\nc") == [1, 1, 1, 0]
+
+
+def test_full_lines_of_one_nested_block_are_not_a_wrap():
+    text = "f(\n    Dense(128, relu)\n    Dropout(0.15, x)"
+    page = key_of(lambda p: wrapped_page(p, text))
+    assert not any(page[0].wrap)

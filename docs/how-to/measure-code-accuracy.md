@@ -46,10 +46,16 @@ column counts the code blocks that are correct so far:
 that puts prose into code blocks can find more code.
 
 A markdown escape such as `\_` that the tool adds is not an error here, because `pdf2wiki phase5` removes it.
+When the page wraps a long line, two forms are correct: the two lines of the page, and the one line that the
+author wrote. The script takes a line as wrapped only when the next part of it had no room on the page. A tool
+that joins other lines fails.
+
 A listing is not in the test when the PDF does not have its real text.
 
 ## What the score cannot tell you
 
 - The correct code comes from the text layer of the PDF. An error in the text layer itself stays hidden.
 - It knows code only by its monospace font.
+- It finds a wrapped line from the space at the right side of the page. A correct joined line can count as an
+  error when that space is not clear.
 - It looks at code only. Tables, equations and prose are not measured.

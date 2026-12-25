@@ -19,6 +19,9 @@ monospace. Each column counts a code block when it is correct so far:
     spaces    + a space between two words or symbols exactly where the page has one
     blank     + the same blank lines inside the block
 
+A long line that the page wraps can stay in two lines, or be the one line that the author wrote. Both are
+correct. It is a wrap only when the next part had no room on the page and the line is not complete.
+
 `extra` is the number of lines in code blocks that are not a code line of the page. It must not grow
 when the other numbers do: a tool that puts prose into code blocks can find more code.
 
@@ -71,6 +74,9 @@ FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)$")
 NOT_CODE = re.compile("[\ufffd\0␣]")  # no character in the PDF, or a wrap mark that the book adds
 MD_ESCAPE = re.compile(r"(?<!\\)\\([$*~_`#@%&!\[\]<>|-])")  # escapes that a converter adds
 QUOTES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u201c": '"', "\u201d": '"'})
+STRING = re.compile(r"\"[^\"]*\"|(?<!\w)'[^']*'|`[^`]*`")
+GOES_ON = tuple("_.-/,=+*&|\\")  # a line of code that ends with one of these is not complete
+CHUNK = re.compile(r"[_./-]*[^\s_./-]*[_./-]?")  # the least that can go to the next line at a wrap
 BLANK_GAP = 1.55  # a gap of more than this many line pitches is a blank line
 BLOCK_GAP = 2.9  # a gap of more than this many font sizes starts a new block
 
@@ -91,6 +97,9 @@ class KeyBlock:
     lines: list[str]
     blank: list[bool]  # is there a blank line after line i? One value fewer than there are lines
     page: int = 0
+    # does the page wrap line i, because the next word had no room? Then both forms are correct: the
+    # two lines of the page, and the one line that the author wrote. Empty: no line is wrapped
+    wrap: list[bool] = field(default_factory=list)
 
 
 @dataclass
@@ -152,6 +161,15 @@ def _rows(page: Any) -> list[tuple[float, list[Glyph]]]:
     return [(y, sorted(r, key=lambda g: g.x)) for y, r in rows]
 
 
+def _goes_on(lines: list[str]) -> bool:
+    """Is this line of code not complete? It has an open `(`, `[` or string, or it stops at a character
+    that needs more. Two complete lines are not one line, also when the first one fills the page."""
+    text = STRING.sub("", "".join(lines))
+    if text.count('"') % 2 or text.count("`") % 2 or re.search(r"(?<!\w)'", text):
+        return True
+    return sum(map(text.count, "([")) > sum(map(text.count, ")]")) or text[-1:] in GOES_ON
+
+
 def key_blocks(page: Any, min_lines: int = 1) -> list[KeyBlock]:
     """The code blocks of a page, from the glyph positions."""
     rows = _rows(page)
@@ -175,6 +193,14 @@ def key_blocks(page: Any, min_lines: int = 1) -> list[KeyBlock]:
         close = any(abs(rows[k][0] - y) <= 1.5 * row[0].size for k in near)
         return close or not all(g.mono for g in row)
 
+    # The text area of the page, from its prose. Code can have an inset, and the right one is as wide as
+    # the left one. When code is wider than the prose, the prose does not show where the area ends
+    prose = [row for (_, row), code in zip(rows, is_code, strict=True) if not code]
+    page_left = min((row[0].x for row in prose), default=0)
+    page_right = max((row[-1].x + row[-1].width for row in prose), default=0)
+    if any(row[-1].x > page_right for (_, row), code in zip(rows, is_code, strict=True) if code):
+        page_right = float("inf")
+
     out = []
     for ix in groups:
         if len(ix) < max(1, min_lines) or (len(ix) == 1 and in_prose(ix[0])):
@@ -194,7 +220,17 @@ def key_blocks(page: Any, min_lines: int = 1) -> list[KeyBlock]:
         pitch = min([*gaps, 1.5 * group[0][1][0].size])
         if any(NOT_CODE.search(ln) for ln in lines):
             continue  # the text layer does not have the real code, so no answer is right
-        out.append(KeyBlock(lines, [g > BLANK_GAP * pitch for g in gaps], page.number + 1))
+        blank = [g > BLANK_GAP * pitch for g in gaps]
+        room = page_right - max(0, left - page_left)
+        wrap: list[bool] = []
+        start = 0  # the first line of the statement, when line i goes on from the line above
+        for i, empty in enumerate(blank):
+            row, after = group[i][1], lines[i + 1].lstrip()
+            chunk = CHUNK.match(after)
+            end = row[-1].x + row[-1].width * (1 + len(chunk[0] if chunk else ""))
+            start = start if i and wrap[-1] else i
+            wrap.append(not empty and end > room and _goes_on(lines[start : i + 1]))
+        out.append(KeyBlock(lines, blank, page.number + 1, wrap))
     return out
 
 
@@ -243,23 +279,66 @@ def _nesting(lines: list[str]) -> list[int]:
     return [n - min(lead) for n in lead]
 
 
+def _joined(key: KeyBlock, body: list[str]) -> tuple[list[list[str]], list[bool]] | None:
+    """The lines of `key` as this code has them, each as the list of its parts on the page, and the blank
+    lines between them. A line that the page wraps can be one line in the code. None when the
+    characters are not the same."""
+    lines: list[list[str]] = []
+    blank: list[bool] = []
+    i = 0
+    while i < len(key.lines):
+        if len(lines) == len(body):
+            return None
+        parts = [key.lines[i]]
+        while _chars("".join(parts)) != _chars(_unescaped("".join(parts), body[len(lines)])):
+            if i >= len(key.wrap) or not key.wrap[i]:
+                return None
+            i += 1
+            parts.append(key.lines[i])
+        lines.append(parts)
+        blank += key.blank[i : i + 1]
+        i += 1
+    return lines, blank
+
+
+def _same_spaces(parts: list[str], line: str) -> bool:
+    """The page does not show if there is a space at a wrap, so both forms are correct there."""
+    return bool(re.fullmatch(" ?".join(re.escape(_spaced(p)) for p in parts), _spaced(line)))
+
+
 def _places(key: KeyBlock, body: list[str]) -> list[tuple[int, range]]:
     """Where `key` is in this code block: (how many columns it earns there, the body lines)."""
     at = [i for i, ln in enumerate(body) if ln.strip()]
-    n = len(key.lines)
     out = []
-    for j in range(len(at) - n + 1):
-        spot = at[j : j + n]
-        got = [_unescaped(w, body[i]) for w, i in zip(key.lines, spot, strict=True)]
+    for j in range(len(at)):
+        found = _joined(key, [body[i] for i in at[j : j + len(key.lines)]])
+        if not found:
+            continue
+        lines, blank = found
+        spot = at[j : j + len(lines)]
+        got = [_unescaped("".join(w), body[i]) for w, i in zip(lines, spot, strict=True)]
         ok = (
-            [_chars(ln) for ln in got] == [_chars(ln) for ln in key.lines],
-            _nesting(got) == _nesting(key.lines),
-            [_spaced(ln) for ln in got] == [_spaced(ln) for ln in key.lines],
-            [b - a > 1 for a, b in pairwise(spot)] == key.blank,
+            True,  # _joined() compares the characters
+            _nesting(got) == _nesting([w[0] for w in lines]),
+            all(_same_spaces(w, ln) for w, ln in zip(lines, got, strict=True)),
+            [b - a > 1 for a, b in pairwise(spot)] == blank,
         )
         level = next((i for i, good in enumerate(ok) if not good), len(ok))
         if level:
             out.append((level, range(spot[0], spot[-1] + 1)))
+    return out
+
+
+def _joins(key: KeyBlock) -> list[str]:
+    """The characters of each line that joins two or more lines at a wrap."""
+    out = []
+    for i in range(len(key.lines)):
+        text = _chars(key.lines[i])
+        for k in range(i, len(key.wrap)):
+            if not key.wrap[k]:
+                break
+            text += _chars(key.lines[k + 1])
+            out.append(text)
     return out
 
 
@@ -288,6 +367,7 @@ def score(keys: list[KeyBlock], bodies: list[list[str]]) -> Score:
     known = {_chars(ln) for k in keys for ln in k.lines}
     shown = [ln for b in bodies for ln in b if ln.strip()]
     out.counts["lines"] += len(shown)
+    known |= {joined for k in keys for joined in _joins(k)}
     for ln in shown:
         out.counts["extra"] += not known & {_chars(ln), _chars(MD_ESCAPE.sub(r"\1", ln))}
     return out

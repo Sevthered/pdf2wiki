@@ -15,6 +15,14 @@ All notable changes to this project are documented here. The format is based on
   text. This applies to local and remote mode, not to cloud mode yet. The merge reports `code_read` and
   `code_read_alone`.
 
+### Fixed
+- **Captions and sentences beside a block are no longer lost.** MinerU can attach the caption of a listing, or
+  the sentence before or after a block, to the block itself (`code_caption`, `code_footnote`,
+  `image_footnote`, `table_footnote`, `chart_footnote`). `convert` never wrote these to the Markdown, and
+  gave no sign. Four books lost 38 texts, such as "Take the following steps:". Now a listing caption goes
+  above its code, and all other text below its block. A cloud conversion with one pass is not affected,
+  because it uses the Markdown of MinerU.
+
 ## [0.5.3] - 2026-12-22
 
 ### Fixed

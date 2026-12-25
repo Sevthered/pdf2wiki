@@ -43,7 +43,7 @@ from ..config import USER_CONFIG
 from ..slug import check_slug
 from ..stop import Stopped
 from . import mineru_cli
-from .block import Block
+from .block import NUMBERED_CAPTION, Block
 
 if TYPE_CHECKING:
     from .code_reader import ReadCode, Reading  # that module uses this one
@@ -1496,7 +1496,10 @@ def relabel_from_hybrid(
             st["eq_to_code" if "code" in kinds else "eq_to_figure"] += 1
         else:
             st["box_to_text" if box else "code_split"] += 1
+        attached = Block.from_dict(b).attached  # the new blocks do not have the texts of `b`
+        out.extend(_text_of(b, x) for x in attached.pop("code_caption", []))
         out.extend(new)
+        out.extend(_text_of(b, x) for texts in attached.values() for x in texts)
     return out, st
 
 
@@ -1518,7 +1521,10 @@ _KEY_TOKEN = re.compile(
 )
 FFFD_FIELDS = ("text", "code_body")  # code: the original character, so it stays byte-exact
 FFFD_LIST_FIELDS = ("list_items",)
-FFFD_COUNT_ONLY = ("table_body", "image_caption", "table_caption", "chart_caption")  # captions
+FFFD_COUNT_ONLY = (  # captions
+    *("table_body", "image_caption", "table_caption", "chart_caption", "code_caption"),
+    *("image_footnote", "table_footnote", "chart_footnote", "code_footnote"),
+)
 # lie OUTSIDE the block box, so they never align; a table is HTML in another order
 
 
@@ -2241,7 +2247,10 @@ def _page_words(blocks: list[Block], code: Block) -> list[str]:
     """The words of each text that the Markdown shows on the page of this code block, except code."""
     out = []
     for o in blocks:
-        if o.abs_page != code.abs_page or o.type in (*DROP, "code"):
+        if o.abs_page != code.abs_page or o.type in DROP:
+            continue
+        out += [_words(x) for texts in o.attached.values() for x in texts]
+        if o.type == "code":
             continue
         parts = [o.text if o.type in ("text", "equation") else "", o.table_body or ""]
         parts += [str(x) for x in (*o.list_items, *o.image_caption, *o.table_caption)]
@@ -2302,6 +2311,38 @@ def _note_blocks(code: Block, notes: list[str], blocks: list[Block]) -> list[dic
         for note in notes
         if not any(_words(note) in words for words in shown)
     ]
+
+
+def _text_of(b: dict[str, Any], text: str) -> dict[str, Any]:
+    """A text block for a text that was attached to `b`, when `b` itself goes."""
+    keep: dict[str, Any] = {k: b[k] for k in ("bbox", "abs_page", "page_idx", "_imgdir") if k in b}
+    return {"type": "text", "text": text, **keep}
+
+
+def _drop_repeated_text(final: list[dict[str, Any]]) -> None:
+    """Remove each attached caption or sentence that the Markdown shows in another place of the page. The
+    two passes do not attach the same texts, so one can have as a paragraph what the other attaches."""
+
+    def key(text: Any) -> str:
+        return re.sub(r"\W+", "", str(text or ""))
+
+    shown: dict[Any, set[str]] = defaultdict(set)
+    for d in final:
+        for text in (d.get("text"), *Block.from_dict(d).list_items):
+            shown[d.get("abs_page")].add(key(text))
+    for d in final:
+        here = shown[d.get("abs_page")]
+        for field_, texts in Block.from_dict(d).attached.items():
+            kept = []
+            for x in texts:
+                k = key(x)
+                # a caption can be a part of a longer text; any other text must be the same
+                part = NUMBERED_CAPTION.match(x) and any(k in s for s in here)
+                if k and k not in here and not part:
+                    kept.append(x)
+                    here.add(k)
+            if len(kept) < len(texts):
+                d[field_] = kept
 
 
 def merge(
@@ -2483,6 +2524,7 @@ def merge(
             cap = b.image_caption
             if not any(cap) and area < tiny_px2:  # caption-less tiny image = decorative noise
                 st["noise_dropped"] += 1
+                final += [_text_of(b.raw, x) for v in b.attached.values() for x in v]
                 continue
             m = best(hy["image"].get(b.abs_page, []), b)
             if m:
@@ -2490,6 +2532,7 @@ def merge(
                 st["mermaid_attached"] += 1
             st["images"] += 1
         final.append(b.to_dict())
+    _drop_repeated_text(final)
     return final, st
 
 
@@ -2703,6 +2746,11 @@ def scrub_watermarks(md: str, wm: set[str]) -> str:
 
 
 def render(b: Block) -> str:
+    """The Markdown of one block, with the captions and the sentences that MinerU attached to it."""
+    return "\n\n".join(x for x in (*b.text_above, _render_body(b), *b.text_below) if x)
+
+
+def _render_body(b: Block) -> str:
     t = b.type
     if t == "text":
         lvl = b.text_level

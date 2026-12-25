@@ -232,7 +232,6 @@ def test_a_part_of_a_line_outside_the_box_is_not_lost():
     [
         {"type": "header", "text": "Final sum of all"},  # the Markdown does not have it
         {"type": "image", "img_path": "images/Final sum.jpg"},
-        {"type": "code", "code_body": "z = 0", "code_caption": ["Final sum"]},
         {"type": "text", "text": "Final summary"},
     ],
 )
@@ -362,3 +361,15 @@ def test_a_brace_that_the_pipeline_lost_is_back_also_when_another_block_has_one(
     more = {"type": "code", "code_body": "{\nh();\n}", "bbox": box(2, line=9), "abs_page": 0}
     blocks, _ = merged(doc, "void f()\ng();", "void F()\n{\n    g();\n}", box(4), [more])
     assert blocks[0].code_body == "\n".join(lines)
+
+
+def test_a_caption_that_mineru_attached_is_not_written_again_as_a_note():
+    title = "Listing 2.1 Half of it"
+    doc = page_with((0, 0, title, "helv"), (0, 1, "def half(x):"), (4, 2, "return x / 2"))
+    base = {"type": "code", "code_body": "def half(x):\nreturn x 2", "bbox": box(3), "abs_page": 0}
+    vlm = base | {"code_body": "def half(X):\n    return x / 2"}
+    reader = code_reader(doc, lambda s: None)
+    final, st = m.merge([base | {"code_caption": [title]}], [vlm], set(), read_code=reader)
+    assert st["code_read_alone"] == 1
+    md = "\n\n".join(m.render(Block.from_dict(b)) for b in final)
+    assert md.startswith(f"*{title}*") and md.count(title) == 1

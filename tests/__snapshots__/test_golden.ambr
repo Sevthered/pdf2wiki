@@ -96,6 +96,7 @@
     'code_hybrid_only': 0,
     'code_hybrid_vouched': 0,
     'code_indent_flagged': 0,
+    'code_laid_out': 0,
     'code_pipeline_only': 0,
     'code_read': 0,
     'code_read_alone': 0,

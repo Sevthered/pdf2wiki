@@ -143,6 +143,7 @@ def test_a_page_that_cannot_be_read_is_said_once_and_does_not_stop_the_book(monk
 
 CODE = ["def f(x):", "    return x / 2", "", "y = f(1)"]
 GOOD = "\n".join(CODE)
+FENCED = f"```python\n{GOOD}\n```"  # the reading, with the fence of the hybrid
 LOST = "def f(x):\nreturn x 2\ny = f(1)"  # the pipeline pass loses characters and indentation
 WRONG = GOOD.replace("f(x)", "f(X)")  # the VLM changes one
 
@@ -160,7 +161,7 @@ def merged(doc, pipe, hybrid, bb, more=()):
 def test_the_reading_replaces_two_wrong_passes_with_a_comment():
     doc = page_with(*((0, i, ln) for i, ln in enumerate(CODE) if ln))
     (b,), st = merged(doc, LOST, WRONG, box(4))
-    assert b.code_body == GOOD and b.code_path == "textlayer"
+    assert b.code_body == FENCED and b.code_path == "textlayer"
     assert (st["code_read"], st["code_read_alone"], st["code_flagged"]) == (0, 1, 0)
     assert "neither MinerU pass agrees" in m.render(b)
 
@@ -169,7 +170,7 @@ def test_no_comment_when_a_pass_has_the_same_characters():
     doc = page_with(*((0, i, ln) for i, ln in enumerate(CODE) if ln))
     flat = "\n".join(ln.strip() for ln in CODE if ln)
     (b,), st = merged(doc, flat, WRONG, box(4))
-    assert b.code_body == GOOD and st["code_read"] == 1
+    assert b.code_body == FENCED and st["code_read"] == 1
     assert "code-verify" not in m.render(b)
 
 
@@ -195,7 +196,7 @@ def test_a_note_from_the_box_becomes_text_one_time():
     blocks, _ = merged(doc, LOST, WRONG, box(4), more=[other])
     assert [b.type for b in blocks] == ["code", "text", "text"]
     assert [b.text for b in blocks[1:]] == ["Half of x", "Calls f"]
-    assert blocks[0].code_body == GOOD
+    assert blocks[0].code_body == FENCED
 
 
 def test_without_a_reader_nothing_changes():
@@ -275,7 +276,7 @@ def test_a_caption_that_the_pipeline_put_in_the_code_becomes_text(title):
     code = [(0, 2 + i, ln) for i, ln in enumerate(CODE) if ln]
     doc = page_with((0, 0, title, "helv"), (0, 1, "in the list", "helv"), *code)
     blocks, _ = merged(doc, f"{title}\nin the list\n{LOST}", WRONG, box(6))
-    assert blocks[0].code_body == GOOD
+    assert blocks[0].code_body == FENCED
     assert [b.text for b in blocks[1:]] == [title, "in the list"]
 
 
@@ -345,9 +346,7 @@ def test_a_fence_that_the_page_prints_stays_visible():
     doc = page_with(*((0, i, ln) for i, ln in enumerate(lines)))
     (b,), _ = merged(doc, "```python\nx = 1 2\n```", "x = 1 / 3", box(3))
     assert b.code_path == "textlayer"
-    assert m.render(b).endswith(
-        "````python\n```python\nx = 1 / 2\n```\n````"
-    ) or "````\n```python" in m.render(b)
+    assert m.render(b).endswith("````python\n```python\nx = 1 / 2\n```\n````")
 
 
 def test_the_comment_tells_when_the_code_does_not_parse():
@@ -361,4 +360,68 @@ def test_a_brace_that_the_pipeline_lost_is_back_also_when_another_block_has_one(
     doc = page_with(*((0, i, ln) for i, ln in enumerate(lines)))
     more = {"type": "code", "code_body": "{\nh();\n}", "bbox": box(2, line=9), "abs_page": 0}
     blocks, _ = merged(doc, "void f()\ng();", "void F()\n{\n    g();\n}", box(4), [more])
-    assert blocks[0].code_body == "\n".join(lines)
+    assert blocks[0].code_body.split("\n")[1:-1] == lines
+
+
+# ---------- blocks where the passes agree ----------
+
+
+def drawn(*lines):
+    return page_with(*((0, i, ln) for i, ln in enumerate(lines) if ln))
+
+
+def test_the_page_gives_the_layout_when_the_passes_agree():
+    flat = "def f(x):\nreturn x / 2\ny = f(1)"
+    (b,), st = merged(drawn(*CODE), flat, "def f(x):\n  return x/2\ny = f(1)", box(4))
+    assert b.code_body == FENCED and b.code_path == "verified"
+    assert (st["code_verified"], st["code_laid_out"], st["code_read"]) == (1, 1, 0)
+    assert "code-verify" not in m.render(b)
+
+
+def test_a_backslash_that_a_pass_added_goes_and_a_real_one_stays():
+    lines = ['echo "${HOME}"', r"grep '\d'"]
+    vlm = "echo \"\\${HOME}\"\ngrep 'd'"
+    (b,), _ = merged(drawn(*lines), vlm.replace("'d'", r"'\d'"), vlm, box(2))
+    assert b.code_body.split("\n")[1:-1] == lines
+
+
+def test_a_caption_in_the_box_does_not_get_into_code_that_both_passes_have():
+    doc = page_with((0, 0, "Output of the loop", "helv"), (0, 1, "x = 1"), (0, 2, "y = 2"))
+    (b,), st = merged(doc, "x = 1\ny = 2", "x = 1\ny = 2", box(3))
+    assert b.code_body == "```python\nx = 1\ny = 2\n```" and st["code_laid_out"] == 0
+
+
+def test_a_line_that_the_vlm_joined_stays_joined():
+    """The page wraps `num_words` at the margin. The two lines of the page are not valid code."""
+    joined = "load_data(num_words=vocab_size)"
+    (b,), st = merged(drawn("load_data(num_", "words=vocab_size)"), joined, joined, box(2))
+    assert joined in b.code_body and st["code_laid_out"] == 0
+
+
+def test_an_index_that_both_passes_show_stays():
+    lines = ["1  1  bat", "2  2  pad", "3  3  hat"]
+    text = "\n".join(lines)
+    (b,), _ = merged(drawn(*lines), text, text, box(3))
+    assert b.code_body == f"```python\n{text}\n```"
+
+
+def test_an_index_that_the_pipeline_path_dropped_is_back():
+    lines = ["0  True", "1  False", "2  True"]
+    base = [{"type": "code", "code_body": "\n".join(lines), "bbox": box(3), "abs_page": 0}]
+    final, _ = m.merge(base, [], set(), read_code=code_reader(drawn(*lines), lambda s: None))
+    assert final[0]["code_body"].split("\n") == lines
+
+
+def test_with_tabs_only_the_characters_change():
+    body = "all: x\n\tcc \\$(FLAGS) a\n\tb\tc"
+    doc = page_with((0, 0, "all: x"), (8, 1, "cc $(FLAGS) a"), (8, 2, "b       c"))
+    (b,), _ = merged(doc, body, body, box(3))
+    assert b.code_body == "```python\nall: x\n\tcc $(FLAGS) a\n\tb\tc\n```"
+    assert not b.text_layer_indent  # the tabs are from the pass, the page does not have them
+
+
+def test_the_layout_of_relabelled_code_comes_from_the_page_too():
+    base = {"type": "code", "code_body": "def f(x):\nreturn x / 2\ny = f(1)", "bbox": box(4)}
+    base |= {"abs_page": 0, "_tl_code": True, "sub_type": "python"}
+    final, _ = m.merge([base], [], set(), read_code=code_reader(drawn(*CODE), lambda s: None))
+    assert final[0]["code_body"] == GOOD and final[0]["_code_path"] == "textlayer"

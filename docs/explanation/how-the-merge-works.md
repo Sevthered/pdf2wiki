@@ -46,7 +46,7 @@ listing numbers, captions, and markdown escapes stripped; long base64/key blobs 
   - There is no reading, or it would lose a line: keep the **pipeline tokens**, re-apply the hybrid indentation onto them where the
     lines align, and mark the block with a
     [`code-verify` comment](../reference/output-layout.md#code-verify-markers). Counted `code_flagged`.
-- **no hybrid match** → use the pipeline body as-is. Counted `code_pipeline_only`.
+- **no hybrid match** → use the pipeline body, with the layout of the page when it can. Counted `code_pipeline_only`.
 
 The comparison uses the text-layer lines inside the box of the pipeline block. The hybrid body must be
 equal to all of them, line by line. Spaces next to a symbol can differ, because the output has the
@@ -74,8 +74,8 @@ A reading is used only when it has at least 70 % of the characters of each line 
 order. The pipeline pass loses some characters, but a line that is not there at all is outside the box:
 MinerU joined a listing over a page break. A reading is also refused when it repeats a line of another
 block of the page, or when two rows print over each other, such as an exponent. A block with tabs keeps
-the code of the passes, because spaces would break a Makefile. Code from the layout relabel does not use
-the code reader.
+the code of the passes, because spaces would break a Makefile. Code from the layout relabel takes only its
+layout from the code reader.
 
 When the passes agree, the reading gives the **layout** only: the spaces, the blank lines and the
 indentation. It is used when one pass has exactly the characters of the page. Counted `code_laid_out`. The
@@ -83,9 +83,10 @@ block stays as it was in these cases:
 
 - Both passes agree and the reading has other characters. Then the reading has a caption or a callout
   letter in it, and the passes are right.
-- The number of lines differs. The hybrid pass joins a line that the page wraps. The two lines of the page
-  are often not valid code, because the wrap can cut a name or a string.
-- The reading has fewer characters, such as a table index that looks like line numbers.
+- A line is not the same line on the page. The hybrid pass joins a line that the page wraps. The two lines
+  of the page are often not valid code, because the wrap can cut a name or a string.
+- Python that parses would not parse after.
+- A string has a circled digit, which looks like a callout marker.
 
 In a block with tabs, the tabs stay and only the characters change.
 
@@ -104,7 +105,8 @@ spaces plus its x position from the left margin of the page, in glyph widths.
 A block changes only when each line matches one contiguous run of text-layer lines. The run is on
 the page of the block or on the next page. All such runs must have the same relative nesting, and
 the nesting must not be flat. A block with tabs never changes. A block that looks like Python (it has a
-`def`, an `import` or similar) and parsed before must parse after. See the `text-layer indent` results in
+`def`, an `import` or similar) and parsed before must parse after. A block that has its layout from the
+code reader skips this step. See the `text-layer indent` results in
 [output layout](../reference/output-layout.md#stats-glossary).
 
 A listing that a page break cuts in two blocks gets the nesting of each part relative to its own

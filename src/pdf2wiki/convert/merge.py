@@ -2288,45 +2288,57 @@ def compare_reading(
     return "agrees" if want == "".join(vlm) else "alone"
 
 
-def _fenced_as(lines: list[str], body: str) -> str:
-    """The lines of a reading with the fence and the language of a MinerU body. A reading that shows a
-    fence of its own gets one too, or that fence looks like the one of MinerU."""
+def _fenced_as(lines: list[str], body: str, tag: str = "") -> str:
+    """The lines of a reading with the fence and the language of a MinerU body, else with `tag`. A
+    reading that shows a fence of its own gets one too, or that fence looks like the one of MinerU."""
     from ..phase5.fences import fence_for  # lazy: keep phase 5 off this path
 
     text = "\n".join(lines)
-    if not (body.lstrip().startswith("```") or text.lstrip().startswith("```")):
-        return text
+    old = body.strip().split("\n")
+    fenced = len(old) > 1 and all(FENCE_LINE.fullmatch(ln) for ln in (old[0], old[-1]))
+    info = old[0].strip().lstrip("`") if fenced else ""
+    if not info and (tag or not fenced) and not text.lstrip().startswith("```"):
+        return text  # render() adds the fence with the tag
     fence = fence_for(text)
-    return f"{fence}{_fence_lang(body)}\n{text}\n{fence}"
+    return f"{fence}{info or tag}\n{text}\n{fence}"
 
 
-def lay_out(today: str, passes: Sequence[str], reading: "Reading") -> str | None:
+CIRCLED_DATA = re.compile(
+    CALLOUT.pattern + r"[^\s" + CALLOUT.pattern[1:]
+)  # in a string: not a marker
+
+
+def lay_out(today: str, passes: Sequence[str], reading: "Reading", tag: str = "") -> str | None:
     """The body `today` as the page shows it: the spaces, the blank lines and the indentation of the
     reading. None when the reading is not the same code, so that `today` stays:
 
     - A pass must have exactly the characters of the reading. When both passes agree and the reading
       differs, the reading has a caption or a callout letter in it, and the passes are right.
-    - `today` must not have more characters. The numbers that the reader takes for line numbers can be
-      data, such as the index of a printed table.
-    - The number of lines must be the same. The VLM joins a line that the page wraps, and the line
-      that the page shows is not valid code when the wrap cuts a name or a string."""
+    - Each line must be the same line of `today`. Only a backslash can differ, because MinerU adds some
+      and the VLM loses some. The VLM also joins a line that the page wraps, and the line that the page
+      shows is not valid code when the wrap cuts a name or a string.
+    - Python that parses must parse after."""
     want = "".join(_norm_line(ln) for ln in reading.lines)
     if all(want != "".join(_plain_lines(p, numbers=n)) for p in passes for n in (False, True)):
-        return None
-    shown = "".join(_plain_lines(today, numbers=True)).replace("\\", "")
-    if len(shown) > len(want.replace("\\", "")):  # the VLM can add a backslash, and nothing more
         return None
     out = today.split("\n")
     idx = _code_line_numbers(out)
     code = reading.lines_of_code
-    if len(idx) != len(code):
+
+    def bare(line: str) -> str:
+        return _norm_line(SUB_SUP.sub("", line)).replace("\\", "")
+
+    if [bare(out[i]) for i in idx] != [bare(ln) for ln in code] or CIRCLED_DATA.search(today):
         return None
     if "\t" not in today:
-        return _fenced_as(reading.lines, today)
+        fenced = len(idx) < sum(1 for ln in out if ln.strip())
+        page = _fenced_as(reading.lines, today, "" if fenced else tag)
+        broken = indent_suspect(_parse_part("\n".join(reading.lines)))
+        return None if broken and not indent_suspect(_parse_part(today)) else page
     # a tab can be the code (a Makefile), and the text layer does not have it: only characters change
     for i, ln in zip(idx, code, strict=True):
         indent = out[i][: len(out[i]) - len(out[i].lstrip())]
-        if "\t" not in out[i].strip() and _norm_line(out[i]) == _norm_line(ln):
+        if "\t" not in out[i].strip():
             out[i] = indent + ln.strip()
     return "\n".join(out)
 
@@ -2491,7 +2503,7 @@ def merge(
                         ]
                         says = compare_reading(pi_body, hy_body, reading, others)
                     if reading and says:
-                        b.code_body = _fenced_as(reading.lines, hy_body)
+                        b.code_body = _fenced_as(reading.lines, hy_body, b.sub_type)
                         b.code_path = "textlayer"
                         b.code_flag = says == "alone"  # render() warns: no pass confirms the code
                         b.tokens_vouched = True
@@ -2513,15 +2525,25 @@ def merge(
                 b.code_body = strip_callouts(strip_listing_numbers(b.code_body))
                 b.code_path = "pipeline_only"
                 st["code_pipeline_only"] += 1
-            if reading and not b.code_flag and (page := lay_out(b.code_body, passes, reading)):
+            page = None
+            if reading and not b.code_flag:
+                page = lay_out(b.code_body, passes, reading, b.sub_type)
+            if reading and page:
                 b.code_body = page
                 b.tokens_vouched = True
                 if "\t" not in page:  # else the indentation is still that of the pass
-                    b.text_layer_indent = "unparsed" if indent_suspect(page) else True
-                st["code_laid_out"] += 1
-            if b.code_path in ("verified", "hybrid_vouched") and indent_suspect(b.code_body):
+                    b.text_layer_indent = True
+                    st["code_laid_out"] += 1
+            by_vlm = b.code_path in ("verified", "hybrid_vouched") and not b.text_layer_indent
+            if by_vlm and indent_suspect(b.code_body):
                 b.indent_flag = True  # no reliable auto-repair -> flag only
                 st["code_indent_flagged"] += 1
+            if reading and page:  # a caption that the pipeline pass had in the code
+                had = "".join(_plain_lines(passes[0]))
+                notes = [n for n in reading.notes if _norm_line(n) in had]
+                final.append(b.to_dict())
+                final += _note_blocks(b, notes, base_blocks)
+                continue
         elif t == "chart":
             m = best(hy["chart"].get(b.abs_page, []), b)  # hybrid transcribes chart data
             if m:

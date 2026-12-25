@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from pdf2wiki.convert import merge as m
 from pdf2wiki.convert.block import Block
-from pdf2wiki.convert.code_reader import code_reader
+from pdf2wiki.convert.code_reader import Reading, code_reader
 
 SIZE = 10
 WIDTH = 6  # of one Courier character at 10 pt
@@ -405,11 +405,98 @@ def test_an_index_that_both_passes_show_stays():
     assert b.code_body == f"```python\n{text}\n```"
 
 
-def test_an_index_that_the_pipeline_path_dropped_is_back():
-    lines = ["0  True", "1  False", "2  True"]
-    base = [{"type": "code", "code_body": "\n".join(lines), "bbox": box(3), "abs_page": 0}]
+# what the reviews of this part found
+
+
+@pytest.mark.parametrize("numbers", [["0", "1", "2"], ["3", "7", "12"]])
+def test_line_numbers_that_the_vlm_left_out_do_not_come_back(numbers):
+    code = ["x = 1", "if x:", "    y = 2"]
+    pipe = "\n".join(f"{n} {ln.strip()}" for n, ln in zip(numbers, code, strict=True))
+    lines = [f"{n:4}{ln}" for n, ln in zip(numbers, code, strict=True)]
+    (b,), _ = merged(drawn(*lines), pipe, "\n".join(code), box(3))
+    assert b.code_body.split("\n")[1:-1] == code
+
+
+def test_a_joined_line_is_not_split_when_another_one_makes_up_for_it():
+    body = "load_data(num_words=vocab_size)\na = 1;\nb = 2"
+    page = drawn("load_data(num_", "words=vocab_size)", "a = 1; b = 2")
+    (b,), _ = merged(page, body, body, box(3))
+    assert body in b.code_body
+
+
+def narrow(*lines):
+    """A page where the line that starts with `!` is drawn at 0.85 of its width."""
+    doc = page_with()
+    for i, ln in enumerate(lines):
+        at = pymupdf.Point(LEFT, TOP + i * PITCH)
+        morph = (at, pymupdf.Matrix(0.85, 1)) if ln[0] == "!" else None
+        doc[0].insert_text(at, ln.lstrip("!"), fontname="cour", fontsize=SIZE, morph=morph)
+    return doc
+
+
+def test_the_drawn_indentation_of_a_narrow_line_is_counted_in_its_own_width():
+    code = ["def f(a):", "    if a:", "        return call(a, 1, 2, 3)", "    return 0"]
+    assert read(narrow(code[0], code[1], "!" + code[2], code[3]), box(4)).lines == code
+
+
+def test_python_that_parses_stays_when_the_lines_of_the_page_do_not():
+    good = "import a\nx = 1\ny = 2"
+    (b,), _ = merged(drawn("import a", "  x = 1", "y = 2"), good, good, box(3))
+    assert good in b.code_body
+
+
+@pytest.mark.parametrize("line", ['import "fmt"', "class A {}", "from users;"])
+def test_code_that_the_page_confirms_has_no_comment(line):
+    lines = [line, "x"]
+    base = [{"type": "code", "code_body": "\n".join(lines), "bbox": box(2), "abs_page": 0}]
+    doc = drawn(*lines)
+    final, _ = m.merge(base, [], set(), read_code=code_reader(doc, lambda s: None))
+    m.textlayer_indent(final, doc, lambda s: None)
+    assert "code-verify" not in m.render(Block.from_dict(final[0]))
+
+
+def test_the_small_spaces_of_a_comment_in_a_body_font_stay():
+    doc = page_with((0, 0, "x = 1"))
+    doc[0].insert_text((LEFT + 48, TOP), "# the first one", fontname="tiro", fontsize=6)
+    (b,), _ = merged(doc, "x = 1 # the first one", "x = 1 # the first one", box(1))
+    assert "# the first one" in b.code_body
+
+
+def test_a_listing_that_prints_a_fence_keeps_its_language():
+    lines = ["```python", "x = 1", "```", "Then run it."]
+    base = [{"type": "code", "code_body": "\n".join(lines), "bbox": box(4), "abs_page": 0}]
+    base[0]["sub_type"] = "markdown"
     final, _ = m.merge(base, [], set(), read_code=code_reader(drawn(*lines), lambda s: None))
-    assert final[0]["code_body"].split("\n") == lines
+    out = m.render(Block.from_dict(final[0])).split("\n")
+    assert out == ["````markdown", *lines, "````"]
+
+
+@pytest.mark.parametrize("info", ["vb.net", "java {hl}", "c++", ""])
+def test_the_fence_of_the_hybrid_stays_as_it_is(info):
+    assert m._fenced_as(["x"], f"```{info}\ny\n```") == f"```{info}\nx\n```"
+
+
+def test_a_circled_digit_in_a_string_is_not_a_marker():
+    assert m.CIRCLED_DATA.search('print("\u2460".isdigit())')
+    assert not m.CIRCLED_DATA.search("foo(a) \u2460\nfoo(b) \u2461 B")
+    reading = Reading(['print("".isdigit())'], [])
+    body = 'print("\u2460".isdigit())'
+    assert m.lay_out(body, [body], reading) is None
+
+
+def test_one_tight_pair_of_lines_adds_no_blank_lines():
+    doc = pymupdf.open()
+    page = doc.new_page(width=500, height=500)
+    for y, text in ((100, "a = 1"), (108.5, "b = 2"), (122, "c = 3"), (135.5, "d = 4"), (149, "e")):
+        page.insert_text((LEFT, y), text, fontname="cour", fontsize=SIZE)
+    assert read(doc, box(5)).lines == ["a = 1", "b = 2", "c = 3", "d = 4", "e"]
+
+
+def test_a_caption_that_only_the_pipeline_had_becomes_text_when_the_passes_agree():
+    doc = page_with((0, 0, "Listing 2.1 A loop", "helv"), (0, 1, "x = 1"), (0, 2, "y = 2"))
+    blocks, st = merged(doc, "Listing 2.1 A loop\nx = 1\ny = 2", "x = 1\ny = 2", box(3))
+    assert st["code_verified"] == 1
+    assert [b.text for b in blocks[1:]] == ["Listing 2.1 A loop"]
 
 
 def test_with_tabs_only_the_characters_change():

@@ -127,7 +127,7 @@ These comments are invisible in rendered Markdown. See
 | `code_read_alone` | Code blocks where they diverged, read from the page. No pass has the same characters (marked). |
 | `code_hybrid_vouched` | Code blocks where they diverged, and the PDF text layer confirmed hybrid — the characters of the PDF are used, no divergence mark. |
 | `code_laid_out` | Code blocks, also counted in another line of this table, that have the spaces, blank lines and indentation of the page. |
-| `code_pipeline_only` | Code blocks with no hybrid match — pipeline body used as-is. |
+| `code_pipeline_only` | Code blocks with no hybrid match — pipeline body used. |
 | `code_indent_flagged` | Verified or hybrid-vouched blocks whose hybrid indentation looked suspect (marked). |
 | `code_textlayer` | Code blocks from the layout relabel, with tokens and indentation from the PDF text layer. |
 | `code_hybrid_only` | Code blocks from the layout relabel with no text layer to check them (marked). |

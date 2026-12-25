@@ -16,9 +16,10 @@ All notable changes to this project are documented here. The format is based on
   `code_read_alone`.
 - **The layout of code comes from the page.** When a MinerU pass has the characters that the page shows, the
   block gets the spaces, the blank lines and the indentation of the page. A backslash that MinerU added,
-  such as `\${HOME}`, goes. A long line that MinerU joined stays joined, because the lines that the page
+  such as `\${HOME}`, goes. When both passes agree and the hybrid pass joined a long line, it stays joined, because the lines that the page
   wraps are often not valid code. Tabs stay. This applies to local and remote mode. The merge reports
-  `code_laid_out`.
+  `code_laid_out`. Correct code gets fewer comments that its indentation may be broken, because the page
+  confirms it.
 
 ## [0.5.3] - 2026-12-22
 

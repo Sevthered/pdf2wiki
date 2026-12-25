@@ -1515,7 +1515,10 @@ _KEY_TOKEN = re.compile(
 )
 FFFD_FIELDS = ("text", "code_body")  # code: the original character, so it stays byte-exact
 FFFD_LIST_FIELDS = ("list_items",)
-FFFD_COUNT_ONLY = ("table_body", "image_caption", "table_caption", "chart_caption")  # captions
+FFFD_COUNT_ONLY = (  # captions
+    *("table_body", "image_caption", "table_caption", "chart_caption", "code_caption"),
+    *("image_footnote", "table_footnote", "chart_footnote", "code_footnote"),
+)
 # lie OUTSIDE the block box, so they never align; a table is HTML in another order
 
 
@@ -2571,6 +2574,11 @@ def scrub_watermarks(md: str, wm: set[str]) -> str:
 
 
 def render(b: Block) -> str:
+    """The Markdown of one block, with the captions and the sentences that MinerU attached to it."""
+    return "\n\n".join(x for x in (*b.text_above, _render_body(b), *b.text_below) if x)
+
+
+def _render_body(b: Block) -> str:
     t = b.type
     if t == "text":
         lvl = b.text_level

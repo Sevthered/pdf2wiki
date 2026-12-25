@@ -93,6 +93,12 @@ heading.
 The result: you never get hallucinated code silently. When the passes diverge, the output has code that
 the PDF confirms, or the pipeline tokens with a visible flag.
 
+## Captions and attached text
+
+MinerU can attach a caption or the sentence beside a block to the block itself. The Markdown has all of this
+text. A listing caption goes above its code, because [`listings`](../reference/cli.md#listings) looks for it
+there. A figure or table caption and any other text go below the block, each in its own paragraph.
+
 ## Characters the extraction lost
 
 MinerU writes U+FFFD for a character above U+FFFF, such as a math italic letter. After the merge, the

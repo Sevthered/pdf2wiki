@@ -18,8 +18,12 @@ raw-dict-backed adapter rather than a field dataclass on purpose:
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+_LISTING = re.compile(r"\s*(Listing|Example|Program|Snippet)\s+[A-Z]?\d", re.I)
+_NUMBERED = re.compile(r"\s*(Listing|Example|Program|Snippet|Figure|Fig\.|Table)\s+[A-Z]?\d", re.I)
 
 
 @dataclass
@@ -111,6 +115,23 @@ class Block:
     @property
     def chart_caption(self) -> list[Any]:
         return self.raw.get("chart_caption") or []
+
+    @property
+    def text_above(self) -> list[str]:
+        """The listing captions of a code block. They go above it, where `listings` looks for them."""
+        return [f"*{c}*" for c in self._strings("code_caption") if _LISTING.match(c)]
+
+    @property
+    def text_below(self) -> list[str]:
+        """The other text that MinerU attached to this code, image, table or chart block: a paragraph
+        for each. It is a figure caption, or often a plain sentence of the book beside the block."""
+        rest = [c for c in self._strings("code_caption") if not _LISTING.match(c)]
+        rest += self._strings(f"{self.type}_footnote")
+        return [f"*{c}*" if _NUMBERED.match(c) else c for c in rest]
+
+    def _strings(self, key: str) -> list[str]:
+        v = self.raw.get(key) or []
+        return [t for c in (v if isinstance(v, list) else [v]) if (t := str(c or "").strip())]
 
     @property
     def list_items(self) -> list[Any]:

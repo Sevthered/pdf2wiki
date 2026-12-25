@@ -88,7 +88,9 @@ conversion in the cloud). If you pass them together, the command exits with an e
 `merge` submits the PDF twice (`model_version=pipeline` and `model_version=vlm`) and pulls back each
 pass's `content_list.json`. It feeds both into the same base-driven merge the local converter uses.
 Blocks are matched by page and bbox-IoU. Code takes pipeline tokens, re-indented from vlm. When the
-passes disagree and the text layer of the PDF confirms the vlm code, it takes the vlm code. Tables and
+passes disagree and the text layer of the PDF confirms the vlm code, it takes the vlm code. The
+[code reader](../explanation/how-the-merge-works.md#the-code-reader) of local mode is not in cloud mode
+yet. Tables and
 diagrams take the vlm grid and Mermaid. The PDF's own ToC still drives chapter
 normalization, read locally. Output is identical in shape to every other path (`<slug>.md` +
 `blocks.json` + `images/`), and is phase5-ready.

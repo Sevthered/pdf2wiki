@@ -536,3 +536,23 @@ echo '[{{"type":"table","table_body":"<table></table>","page_idx":0,"bbox":[0,0,
     assert "hunter2" not in done.lower()
     assert log.count(shown) >= 3
     assert f"-u {url}" in argv.read_text()  # MinerU still gets the whole URL
+
+
+def test_convert_book_reads_diverged_code_from_the_page(tmp_path, monkeypatch):
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=500, height=500)
+    for y, x, line in ((100, 100, "def f(x):"), (112, 124, "return x / 2")):
+        page.insert_text((x, y), line, fontname="cour", fontsize=10)
+    doc.save(str(tmp_path / "book.pdf"))
+    box = [190.0, 180.0, 500.0, 230.0]
+    pipe = _blk(0, "code", code_body="def f(x):\nreturn x 2", bbox=box)
+    vlm = _blk(0, "code", code_body="def f(X):\n    return x / 2", bbox=box, sub_type="python")
+    _fake_passes(monkeypatch, [pipe], mineru=lambda a, b: ([vlm], ""))
+    pdf, out = str(tmp_path / "book.pdf"), str(tmp_path / "out")
+    ok, log = convert_book(pdf, "b", out, cfg=_cfg(tmp_path))
+    assert ok, log
+    md = (tmp_path / "out" / "b" / "b.md").read_text(encoding="utf-8")
+    assert "```python\ndef f(x):\n    return x / 2\n```" in md
+    assert "'code_read_alone': 1" in log

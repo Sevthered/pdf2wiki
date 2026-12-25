@@ -5,7 +5,7 @@
 """Per-book flagged-block report: which code blocks the VLM diverged on — the highest-signal QA
 sample. Pure read over a converted book's blocks.json (no converter or schema change). The flags are
 set during merge in convert/merge.py: `_code_flag` = the two passes diverged and
-the PDF text layer did not confirm the hybrid code (output shows the pipeline tokens); `_indent_flag` = tokens agreed but the hybrid
+the PDF text layer confirmed neither (output shows the code read from the page, or the pipeline tokens); `_indent_flag` = tokens agreed but the hybrid
 indentation failed a Python ast sanity check; `_hy_code_only` = code that only the VLM read (no
 monospace text layer to check it). These are exactly the places worth eyeballing."""
 

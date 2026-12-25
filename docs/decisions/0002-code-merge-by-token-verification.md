@@ -1,6 +1,6 @@
 # 0002. Reconcile code by token-verification, keeping pipeline truth
 
-- Status: accepted
+- Status: accepted, the rule for diverged code is superseded by [0006](0006-read-diverged-code-from-the-page.md)
 - Date: 2026-07-23 (recorded retrospectively)
 - Deciders: Sevthered (maintainer)
 

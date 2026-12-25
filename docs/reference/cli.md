@@ -267,8 +267,9 @@ pdf2wiki qa flags <blocks.json> [<blocks.json> ...]
 
 The merge sets two flags on a code block:
 
-- **`diverged`:** the two passes have different code, and the PDF text layer did not confirm the hybrid
-  version. The output keeps the pipeline tokens.
+- **`diverged`:** the two passes have different code, and the PDF text layer confirmed neither. The output
+  has the code that the converter read from the page, or the pipeline tokens. The comment above the
+  block tells which.
 - **`indent`:** the tokens agree, but the hybrid indent fails a Python `ast` check.
 
 The command prints one row for each book, with the most flagged book first. The columns are

@@ -68,7 +68,7 @@ Other real errors of the vision pass, from programming books: `cstdint` became `
 
 **What can still be wrong:**
 
-- **Some code.** When the PDF does not settle a difference, pdf2wiki keeps the pipeline version and puts a
+- **Some code.** When neither MinerU pass agrees with the PDF, pdf2wiki puts a
   [`code-verify` comment](docs/reference/output-layout.md#code-verify-markers) above the block. Look at
   these blocks first.
 - **Some indentation.** A listing that continues on the next page can lose its outer level.

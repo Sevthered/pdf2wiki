@@ -69,6 +69,7 @@ graph TD
 - **`config.py`** — layered TOML configuration (see [configuration](../reference/configuration.md)).
 - **`executor.py`** — `LocalExecutor` and `SSHExecutor`; decides where MinerU runs.
 - **`convert/merge.py`** — the [dual-pass convert and merge](../explanation/how-the-merge-works.md).
+- **`convert/code_reader.py`** — reads a code block from the [glyph positions on the page](../explanation/how-the-merge-works.md#the-code-reader).
 - **`phase5/`** — the [post-processing chain](../reference/phase5-steps.md).
 - **`batch.py`** — resumable multi-book [orchestration](../reference/pipeline-stages.md#stage-3--batch-orchestration-pdf2wiki-batch).
 - **`qa/`** and **`scan.py`** — sampling/review and PDF triage.

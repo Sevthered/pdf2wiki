@@ -18,3 +18,4 @@ Format: [MADR 4.0.0](https://adr.github.io/madr/). Files are numbered `NNNN-titl
 | [0003](0003-agpl-converter-mit-plugin-and-subprocess.md) | AGPL converter + MIT plugin; drive MinerU as a subprocess |
 | [0004](0004-execution-backends-behind-one-port.md) | Execution backends behind one Executor port (+ cloud strategy) |
 | [0005](0005-remote-mode-path-and-connection-hardening.md) | Remote-mode hardening: absolute MinerU paths + SSH keepalive |
+| [0006](0006-read-diverged-code-from-the-page.md) | Read code from the page when the two passes diverge |

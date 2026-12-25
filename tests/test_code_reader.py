@@ -233,7 +233,6 @@ def test_a_part_of_a_line_outside_the_box_is_not_lost():
     [
         {"type": "header", "text": "Final sum of all"},  # the Markdown does not have it
         {"type": "image", "img_path": "images/Final sum.jpg"},
-        {"type": "code", "code_body": "z = 0", "code_caption": ["Final sum"]},
         {"type": "text", "text": "Final summary"},
     ],
 )
@@ -518,3 +517,15 @@ def test_the_letter_of_a_callout_does_not_become_text():
     doc = page_with((0, 0, "foo(a)"), (14, 0, "B", "helv"), (0, 1, "bar(b)"))
     blocks, _ = merged(doc, "foo(a) B\nbar(b)", "foo(a)\nbar(c)", box(2))
     assert len(blocks) == 1 and blocks[0].code_body.split("\n")[1:-1] == ["foo(a)", "bar(b)"]
+
+
+def test_a_caption_that_mineru_attached_is_not_written_again_as_a_note():
+    title = "Listing 2.1 Half of it"
+    doc = page_with((0, 0, title, "helv"), (0, 1, "def half(x):"), (4, 2, "return x / 2"))
+    base = {"type": "code", "code_body": "def half(x):\nreturn x 2", "bbox": box(3), "abs_page": 0}
+    vlm = base | {"code_body": "def half(X):\n    return x / 2"}
+    reader = code_reader(doc, lambda s: None)
+    final, st = m.merge([base | {"code_caption": [title]}], [vlm], set(), read_code=reader)
+    assert st["code_read_alone"] == 1
+    md = "\n\n".join(m.render(Block.from_dict(b)) for b in final)
+    assert md.startswith(f"*{title}*") and md.count(title) == 1

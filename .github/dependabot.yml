@@ -6,6 +6,14 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # pymupdf 2.x requires numpy, onnxruntime, networkx, protobuf and more: 11 packages, and a runtime
+      # install grows from 61 MB to 227 MB. pdf2wiki uses none of them, and it reads the same text with
+      # 1.28.2 and 2.3 (#186). 1.x has had no release since 2.0 (2026-10-19), so a vulnerability in 1.x
+      # is the reason to remove this rule. Keep `update-types`: it stops version updates only, and a
+      # security update still opens a pull request. A `versions` rule would stop security updates too.
+      - dependency-name: "pymupdf"
+        update-types: ["version-update:semver-major"]
 
   # Pinned GitHub Actions (keeps the SHA pins current; Dependabot updates the SHA + comment).
   - package-ecosystem: "github-actions"
